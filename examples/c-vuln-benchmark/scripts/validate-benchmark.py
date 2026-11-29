@@ -126,6 +126,7 @@ CWE_TO_TYPE = {
     "CWE-798": "hardcoded-secret",
     "CWE-369": "divide-by-zero",
     "CWE-667": "deadlock",
+    "CWE-662": "blocking-while-locked",
     "CWE-415": "double-free",
     "CWE-134": "format-string",
     "CWE-401": "memory-leak",

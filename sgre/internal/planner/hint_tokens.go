@@ -254,6 +254,12 @@ var hintTokenRegistry = []HintTokenSpec{
 	{Key: "no-write", Description: "the progress variable is never assigned or updated in the loop body/update clause, and there is no break/return/goto alternative exit — if the loop is entered the condition can never change"},
 	{Key: "zero-step@", Display: "zero-step@N", Description: "the only write(s) to the progress variable are provable no-ops (first at line {value}) — the value cannot change"},
 	{Key: "cont-bypass@", Display: "cont-bypass@N", Description: "a `continue` at line {value} precedes every progress write, so that back-edge skips the update"},
+
+	// ---- blocking-while-locked ----
+	{Key: "held-lock@", Display: "held-lock@<name>", Description: "the lock DEFINITELY held on every path to the blocking call: {value}"},
+	{Key: "lock-line@", Display: "lock-line@N", Description: "the held lock's acquisition line: {value}"},
+	{Key: "unlock-line@", Display: "unlock-line@N", Description: "the held lock's release line: {value} (0/absent when no release site is determinable)"},
+	{Key: "blocking-reason@", Display: "blocking-reason@<category>", Description: "the blocking-capable call's category: {value} (network_io/file_io/process_wait/thread_wait/sync_wait/event_wait) — a signal, not proof that the call blocks"},
 }
 
 // matchHintToken resolves one emitted token against the registry: an exact

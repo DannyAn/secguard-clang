@@ -86,6 +86,7 @@ var allSkillSpecs = []skillSpec{
 	{"unbounded-length-copy", "boundary", "Detects an externally-sourced length flowing into an allocation/copy size with no upper-bound guard (CWE-1284)"},
 	{"loop-bound", "control", "Detects loops whose iteration bound is externally-controlled or overflow-prone (CWE-606/834)"},
 	{"loop-termination", "control", "Detects loops whose exit condition cannot progress: never-written exit variable, no-op update, or a continue that skips the update (CWE-835)"},
+	{"blocking-while-locked", "concurrency", "Detects blocking/long-running calls executed while a lock is held (CWE-662)"},
 }
 
 func DefaultRegistry(store db.Store, logger *log.Logger) *Registry {
