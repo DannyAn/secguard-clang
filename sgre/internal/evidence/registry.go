@@ -277,4 +277,7 @@ func init() {
 	RegisterDetector(func(s db.Store, p *parser.Parser, l *log.Logger) Detector { return NewUnboundedLengthDetector(s, p, l) })
 	RegisterDetector(func(s db.Store, p *parser.Parser, l *log.Logger) Detector { return NewLoopBoundDetector(s, p, l) })
 	RegisterDetector(func(s db.Store, p *parser.Parser, l *log.Logger) Detector { return NewLoopTerminationDetector(s, p, l) })
+	RegisterDetector(func(s db.Store, p *parser.Parser, l *log.Logger) Detector {
+		return NewBlockingWhileLockedDetector(s, p, l)
+	})
 }

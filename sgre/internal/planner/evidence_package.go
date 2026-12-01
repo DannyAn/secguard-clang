@@ -755,6 +755,24 @@ func buildHintParts(c Candidate, spec *VulnTypeSpec) []string {
 			case "continue_bypass":
 				parts = append(parts, fmt.Sprintf("cont-bypass@%d", c.ProgressLine))
 			}
+		case "blocking-while-locked":
+			// The verdict basis: which lock is definitely held, where it was
+			// acquired and released, and the blocking-capable call's category.
+			// api@/cat@ (appended below) carry the call name and category; these
+			// carry the lock-state proof the classifier judges against the Code
+			// Context.
+			if c.Mutex != "" {
+				parts = append(parts, "held-lock@"+c.Mutex)
+			}
+			if c.LockLine > 0 {
+				parts = append(parts, fmt.Sprintf("lock-line@%d", c.LockLine))
+			}
+			if c.UnlockLine > 0 {
+				parts = append(parts, fmt.Sprintf("unlock-line@%d", c.UnlockLine))
+			}
+			if c.Category != "" {
+				parts = append(parts, "blocking-reason@"+c.Category)
+			}
 		case "implicit-contract":
 			if c.Subject != "" {
 				parts = append(parts, "subject@"+c.Subject)

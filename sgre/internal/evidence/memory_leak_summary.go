@@ -61,11 +61,19 @@ func isBumpAllocatorBody(body parser.Node, params []string, localVars map[string
 }
 
 // resolveAssigned follows a single-assignment local to its RHS, so `return p`
-// with `void *p = g_pool + g_off;` resolves to the pointer arithmetic.
+// with `void *p = g_pool + g_off;` resolves to the pointer arithmetic. A
+// self-assignment (`i = i`) or a cyclic chain (`a = b; b = a`) would loop
+// forever on the identifier→RHS edge, so a visited set bounds the walk.
 func resolveAssigned(expr parser.Node, assigned map[string]parser.Node) parser.Node {
 	expr = unwrapExprNode(expr)
+	seen := map[string]bool{}
 	for expr.Kind() == "identifier" {
-		rhs, ok := assigned[expr.Text()]
+		name := expr.Text()
+		if seen[name] {
+			return expr
+		}
+		seen[name] = true
+		rhs, ok := assigned[name]
 		if !ok {
 			return expr
 		}

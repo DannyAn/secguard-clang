@@ -25,6 +25,17 @@ func isExecvFamily(name string) bool {
 	return false
 }
 
+// isBlockingWhileLockedCategory reports whether a candidate category is a
+// blocking-while-locked seed shape, whose API names must never be dropped by
+// the safe-function exclusion.
+func isBlockingWhileLockedCategory(category string) bool {
+	switch category {
+	case "network_io", "file_io", "process_wait", "thread_wait", "sync_wait", "event_wait":
+		return true
+	}
+	return false
+}
+
 func (f *SafeFunctionFilter) Name() string { return "safe_function_exclude" }
 
 func (f *SafeFunctionFilter) Apply(ctx context.Context, candidates []Candidate) ([]Candidate, []Dismissed, error) {
@@ -98,6 +109,16 @@ func (f *SafeFunctionFilter) Apply(ctx context.Context, candidates []Candidate) 
 				dropped = dismiss(dropped, c, f.Name(), fmt.Sprintf("function %s is a safe wrapper for resource lifetimes", c.FunctionName))
 				continue
 			}
+			kept = append(kept, c)
+			continue
+		}
+		// blocking-while-locked (CWE-662): the SafeFunctions list marks recv/read
+		// (etc.) as memory/injection-safe, which is correct for those classes
+		// but irrelevant here — the finding is that the call blocks while a lock
+		// is held, not that the call itself is memory-unsafe. The safe-function
+		// exclusion must not drop it, or every network/file-I/O critical-section
+		// finding would vanish before the AI sees it.
+		if isBlockingWhileLockedCategory(c.Category) {
 			kept = append(kept, c)
 			continue
 		}
