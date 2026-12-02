@@ -184,9 +184,11 @@ func TestReportCmd_ValidateJSONRejectsBadVocab(t *testing.T) {
 }
 
 // --list-validation emits the machine + AI confirmed findings awaiting
-// validation, with the AI rows blinded and the machine rows carrying their
-// auto-confirm basis.
-func TestReportCmd_ListValidationBlind(t *testing.T) {
+// validation. Independence is STRUCTURAL: every entry carries ONLY location
+// identity + raw source — no first-round summary/reasoning, no auto-confirm
+// hint/facts, no suspicion/evidence — so the validator cannot re-walk the
+// pipeline's distilled evidence (the GLM5.3 failure mode).
+func TestReportCmd_ListValidationIndependent(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	dbPath := filepath.Join(root, "test.db")
@@ -200,7 +202,7 @@ func TestReportCmd_ListValidationBlind(t *testing.T) {
 	if _, err = s.InsertScanStat(ctx, &db.ScanStat{ScanID: scanID, VulnType: "null-deref", SeedCount: 2, FinalCount: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.InsertFinding(ctx, &db.Finding{RuleID: "CWE-476", VulnType: "null-deref", Severity: "high", Status: db.StatusAutoConfirmed, Summary: "machine summary", FilePath: "a.c", LineNumber: 1, ScanID: scanID, Variable: "p"}); err != nil {
+	if _, err = s.InsertFinding(ctx, &db.Finding{RuleID: "CWE-476", VulnType: "null-deref", Severity: "high", Status: db.StatusAutoConfirmed, Summary: "machine summary", Reasoning: "machine reasoning", FilePath: "a.c", LineNumber: 1, ScanID: scanID, Variable: "p"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.InsertFinding(ctx, &db.Finding{RuleID: "CWE-476", VulnType: "null-deref", Severity: "high", Status: "confirmed", Summary: "ai summary", Reasoning: "ai reasoning", FilePath: "b.c", LineNumber: 2, ScanID: scanID, Variable: "q"}); err != nil {
@@ -215,13 +217,8 @@ func TestReportCmd_ListValidationBlind(t *testing.T) {
 		t.Fatalf("list-validation failed: %s", stdout)
 	}
 	var out struct {
-		Count    int `json:"count"`
-		Findings []struct {
-			Origin  string `json:"origin"`
-			Blind   bool   `json:"blind"`
-			Summary string `json:"summary"`
-			ID      int64  `json:"id"`
-		} `json:"findings"`
+		Count    int                      `json:"count"`
+		Findings []map[string]interface{} `json:"findings"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
 		t.Fatalf("list-validation response is not JSON: %s", stdout)
@@ -229,21 +226,84 @@ func TestReportCmd_ListValidationBlind(t *testing.T) {
 	if out.Count != 2 {
 		t.Fatalf("list-validation count = %d, want 2 (%s)", out.Count, stdout)
 	}
-	byOrigin := map[string]struct {
-		blind   bool
-		summary string
-	}{}
-	for _, f := range out.Findings {
-		byOrigin[f.Origin] = struct {
-			blind   bool
-			summary string
-		}{f.Blind, f.Summary}
+	// No pipeline conclusion may leak into any row, for EITHER origin.
+	forbidden := []string{"summary", "reasoning", "hint", "facts", "blind", "evidence", "suspicion", "confidence"}
+	for i, row := range out.Findings {
+		for _, key := range forbidden {
+			if _, ok := row[key]; ok {
+				t.Errorf("row %d leaks pipeline conclusion field %q — the validator would re-walk the evidence", i, key)
+			}
+		}
+		if _, ok := row["source"]; !ok {
+			t.Errorf("row %d missing the raw `source` field", i)
+		}
+		if _, ok := row["origin"]; !ok {
+			t.Errorf("row %d missing the `origin` field", i)
+		}
 	}
-	if m := byOrigin["machine"]; m.blind || m.summary == "" {
-		t.Errorf("machine row should carry blind=false + summary, got %+v", byOrigin["machine"])
+}
+
+// Closed-loop proof (mechanism side): a machine auto-confirmed finding that is
+// actually an FP (the dereference is guarded) must still carry the full
+// enclosing-function source in its validation bundle, so the validator can SEE
+// the guard and reject it. This proves the fallback bundle exposes the
+// counter-evidence the first two stages ignored, not just the finding line.
+func TestReportCmd_ListValidationSourceExposesGuard(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	srcPath := filepath.Join(root, "a.c")
+	// The guard on line 2 makes the dereference on line 3 safe — a finding
+	// machine-auto-confirmed at line 3 is a false positive the validator must
+	// be able to overturn from the source.
+	src := "int f(int *p) {\n    if (p == NULL) return -1;\n    return *p;\n}\n"
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
+		t.Fatal(err)
 	}
-	if a := byOrigin["ai"]; !a.blind || a.summary != "" {
-		t.Errorf("ai row should be blind (no summary), got %+v", byOrigin["ai"])
+	dbPath := filepath.Join(root, "test.db")
+	const scanID = "sc_2026-01-01_000000_aaaaaa"
+
+	d, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	if _, err = s.InsertScanStat(ctx, &db.ScanStat{ScanID: scanID, VulnType: "null-deref", SeedCount: 1, FinalCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	fileID, err := s.InsertFile(ctx, &db.File{Path: srcPath, LOC: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.InsertFunction(ctx, &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.InsertFinding(ctx, &db.Finding{RuleID: "CWE-476", VulnType: "null-deref", Severity: "high", Status: db.StatusAutoConfirmed, FilePath: srcPath, LineNumber: 3, FunctionName: "f", ScanID: scanID, Variable: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	t.Chdir(root)
+	stdout, _, exitCode := captureOutput(func() int {
+		return runReportCmd(ctx, []string{"--db", dbPath, "--list-validation", "--scan-id", scanID})
+	})
+	if exitCode != 0 {
+		t.Fatalf("list-validation failed: %s", stdout)
+	}
+	var out struct {
+		Findings []struct {
+			Source string `json:"source"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("list-validation response is not JSON: %s", stdout)
+	}
+	if len(out.Findings) != 1 {
+		t.Fatalf("expected 1 finding, got %d (%s)", len(out.Findings), stdout)
+	}
+	// The guard must be visible in the embedded source so the validator can
+	// reject the FP without a separate source READ.
+	if !strings.Contains(out.Findings[0].Source, "if (p == NULL)") {
+		t.Errorf("validation bundle source does not expose the guard that overturns the FP:\n%s", out.Findings[0].Source)
 	}
 }
 
@@ -316,5 +376,100 @@ func TestReportCmd_AuditStrictMode(t *testing.T) {
 	}
 	if strings.Contains(string(sarifBytes), "b.c") || strings.Contains(string(sarifBytes), "c.c") {
 		t.Errorf("result.sarif leaked a deferred/rejected finding's file")
+	}
+}
+
+// Closed-loop proof (mechanism end-to-end): a machine auto-confirmed finding
+// that is actually an FP (the dereference is guarded) goes through the WHOLE
+// fallback loop — the validation bundle exposes the guard, the validator writes
+// `rejected`, and the strict audit then excludes it from result.sarif. The only
+// non-deterministic step is the LLM judgment itself (here written as a literal
+// `rejected` verdict); everything around it is proven deterministic.
+func TestReportCmd_ValidationClosedLoop(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	srcPath := filepath.Join(root, "a.c")
+	src := "int f(int *p) {\n    if (p == NULL) return -1;\n    return *p;\n}\n"
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(root, "test.db")
+	scanDir := filepath.Join(root, "scan")
+	if err := os.MkdirAll(scanDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	const scanID = "sc_2026-01-01_000000_aaaaaa"
+
+	d, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	if _, err = s.InsertScanStat(ctx, &db.ScanStat{ScanID: scanID, VulnType: "null-deref", SeedCount: 1, FinalCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MarkAIStageDone(ctx, scanID, "null-deref"); err != nil {
+		t.Fatal(err)
+	}
+	fileID, err := s.InsertFile(ctx, &db.File{Path: srcPath, LOC: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.InsertFunction(ctx, &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 4}); err != nil {
+		t.Fatal(err)
+	}
+	findingID, err := s.InsertFinding(ctx, &db.Finding{RuleID: "CWE-476", VulnType: "null-deref", Severity: "high", Status: db.StatusAutoConfirmed, FilePath: srcPath, LineNumber: 3, FunctionName: "f", ScanID: scanID, Variable: "p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	t.Chdir(root)
+
+	// Step 1: the validation bundle exposes the counter-evidence (the guard).
+	stdout, _, exitCode := captureOutput(func() int {
+		return runReportCmd(ctx, []string{"--db", dbPath, "--list-validation", "--scan-id", scanID})
+	})
+	if exitCode != 0 {
+		t.Fatalf("list-validation failed: %s", stdout)
+	}
+	var listOut struct {
+		Findings []struct {
+			ID     int64  `json:"id"`
+			Source string `json:"source"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &listOut); err != nil {
+		t.Fatalf("list-validation response is not JSON: %s", stdout)
+	}
+	if len(listOut.Findings) != 1 || !strings.Contains(listOut.Findings[0].Source, "if (p == NULL)") {
+		t.Fatalf("validation bundle must expose the guard for the FP:\n%s", stdout)
+	}
+
+	// Step 2: the validator (here simulated) writes `rejected`.
+	vfile := filepath.Join(root, "v.json")
+	data, _ := json.Marshal([]map[string]interface{}{{"id": findingID, "validation_status": "rejected", "validation_reasoning": "guarded at a.c:2"}})
+	if err := os.WriteFile(vfile, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, exitCode = captureOutput(func() int {
+		return runReportCmd(ctx, []string{"--db", dbPath, "--validate-json", vfile})
+	})
+	if exitCode != 0 {
+		t.Fatalf("validate-json failed: %s", stdout)
+	}
+
+	// Step 3: the strict audit excludes the rejected FP.
+	stdout, _, exitCode = captureOutput(func() int {
+		return runReportCmd(ctx, []string{"--db", dbPath, "--audit", "--scan-id", scanID, "--output-dir", scanDir, "--output-mode", "strict"})
+	})
+	if exitCode != 0 {
+		t.Fatalf("strict audit failed: %s", stdout)
+	}
+	sarifBytes, err := os.ReadFile(filepath.Join(scanDir, "result.sarif"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(sarifBytes), "a.c") {
+		t.Errorf("result.sarif still contains the rejected FP — the fallback did not gate it out:\n%s", stdout)
 	}
 }
