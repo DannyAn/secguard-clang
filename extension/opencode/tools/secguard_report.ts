@@ -51,6 +51,10 @@ export default tool({
       .boolean()
       .optional()
       .describe("For action=audit: emit explicitly PARTIAL-labelled artifacts when some types' AI stage is unfinished. Without it, the audit hard-gates unfinished types."),
+    output_mode: tool.schema
+      .enum(["strict", "balanced", "legacy"])
+      .optional()
+      .describe("For action=audit: gate the confirmed export by the independent validation verdict. strict = only validation-confirmed findings export (the zero-false-positive goal); balanced = validation applied, unvalidated deferred; legacy = pre-validation behaviour. Defaults to legacy."),
     db_path: tool.schema
       .string()
       .optional()
@@ -143,15 +147,16 @@ export default tool({
     // + result.sarif and re-syncs findings/ from the DB. Called after a write
     // batch so the report reflects the persisted verdicts. An audit failure
     // returns an error envelope (never a silent null that reads as success).
-    const runAudit = async (scanId: string, outDir: string, aiDurationMs?: number, allowPartial?: boolean) => {
+    const runAudit = async (scanId: string, outDir: string, aiDurationMs?: number, allowPartial?: boolean, outputMode?: string) => {
       try {
         const hasAI = aiDurationMs != null && aiDurationMs >= 0
         const partialFlag = allowPartial ? "--allow-partial" : ""
+        const modeFlag = outputMode ? `--output-mode ${outputMode}` : ""
         const auditResult = hasAI
-          ? await withKill(Bun.$`${secguardBin} report --db ${dbPath} --audit --scan-id ${scanId} --output-dir ${outDir} --ai-duration-ms ${aiDurationMs} ${partialFlag}`
+          ? await withKill(Bun.$`${secguardBin} report --db ${dbPath} --audit --scan-id ${scanId} --output-dir ${outDir} --ai-duration-ms ${aiDurationMs} ${partialFlag} ${modeFlag}`
             .cwd(workDir)
             .quiet(), 120_000, "secguard report --audit")
-          : await withKill(Bun.$`${secguardBin} report --db ${dbPath} --audit --scan-id ${scanId} --output-dir ${outDir} ${partialFlag}`
+          : await withKill(Bun.$`${secguardBin} report --db ${dbPath} --audit --scan-id ${scanId} --output-dir ${outDir} ${partialFlag} ${modeFlag}`
             .cwd(workDir)
             .quiet(), 120_000, "secguard report --audit")
         return JSON.parse(auditResult.trim())
@@ -164,7 +169,7 @@ export default tool({
       if (!args.scan_id || !outputDir) {
         return JSON.stringify({ status: "error", error: "action=audit requires scan_id AND output_dir" }, null, 2)
       }
-      const auditJson = await runAudit(args.scan_id, outputDir, args.ai_duration_ms, args.allow_partial)
+      const auditJson = await runAudit(args.scan_id, outputDir, args.ai_duration_ms, args.allow_partial, args.output_mode)
       return JSON.stringify(auditJson, null, 2)
     }
     if (args.action === "complete_type") {

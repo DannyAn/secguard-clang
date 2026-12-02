@@ -163,6 +163,14 @@ CREATE TABLE IF NOT EXISTS findings (
     exception_check TEXT,
     review_status   TEXT CHECK (review_status IS NULL OR review_status = '' OR review_status IN ('confirmed', 'dismissed', 'suspected-kept', 'ai_confirmed', 'false_positive', 'needs_more_evidence')),
     review_reasoning TEXT,
+    -- validation_status / validation_reasoning hold the INDEPENDENT finding
+    -- validation verdict (the "AI 研判兜底" stage), orthogonal to status
+    -- (machine/triage first pass) and review_status (the bounded machine
+    -- auto-confirm re-review). It applies to EVERY confirmed finding — both
+    -- machine auto-confirmed and AI triage-confirmed — and its verdict gates the
+    -- final export under --output-mode strict/balanced.
+    validation_status   TEXT CHECK (validation_status IS NULL OR validation_status = '' OR validation_status IN ('confirmed', 'rejected', 'uncertain', 'needs_evidence', 'review_error')),
+    validation_reasoning TEXT,
     scan_id         TEXT,
     fingerprint     TEXT,
     created_at      INTEGER
@@ -438,6 +446,15 @@ func InitSchema(ctx context.Context, db *sql.DB) error {
 	// the type that owns that CWE (integer-overflow) when grouped by rule_id.
 	if err := ensureColumn(ctx, db, "findings", "vuln_type", "TEXT"); err != nil {
 		return fmt.Errorf("db: init schema: ensure findings.vuln_type: %w", err)
+	}
+	// findings.validation_status / validation_reasoning are additive (the
+	// independent finding validation stage verdict). Nullable so pre-existing
+	// rows read as "unvalidated" and the legacy export path is unchanged.
+	if err := ensureColumn(ctx, db, "findings", "validation_status", "TEXT"); err != nil {
+		return fmt.Errorf("db: init schema: ensure findings.validation_status: %w", err)
+	}
+	if err := ensureColumn(ctx, db, "findings", "validation_reasoning", "TEXT"); err != nil {
+		return fmt.Errorf("db: init schema: ensure findings.validation_reasoning: %w", err)
 	}
 	// scan_runs.ai_duration_ms is additive (the AI-classification wall-clock the
 	// orchestrator reports at audit time, after the pipeline phase).

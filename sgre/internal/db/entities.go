@@ -50,6 +50,26 @@ func (f *Finding) ApplyStructuredFromProperties() {
 // AI never classified" rather than being masked by the machine rows.
 const StatusAutoConfirmed = "auto-confirmed"
 
+// Independent finding validation verdicts (the "AI 研判兜底" stage). The
+// validator re-checks EVERY confirmed finding — machine auto-confirmed and AI
+// triage-confirmed alike — against the real source, and writes one of these:
+//
+//   - ValidationConfirmed: sufficient evidence; reaches the final confirmed
+//     export under --output-mode strict/balanced.
+//   - ValidationRejected: proven false positive; excluded from the confirmed
+//     export but kept as an audit-trail dismissal.
+//   - ValidationUncertain: cannot settle; deferred (never silently confirmed).
+//   - ValidationNeedsEvidence: a named missing fact could settle it; deferred.
+//   - ValidationReviewError: model/tool/infra failure; deferred (never treated
+//     as confirmed).
+const (
+	ValidationConfirmed     = "confirmed"
+	ValidationRejected      = "rejected"
+	ValidationUncertain     = "uncertain"
+	ValidationNeedsEvidence = "needs_evidence"
+	ValidationReviewError   = "review_error"
+)
+
 // EffectiveStatus returns the BINARY post-review verdict for a finding:
 // confirmed (a real defect) or dismissed (everything else, including a legacy
 // `suspected`/`suspected-kept` spelling that predates the binary model). The
@@ -280,7 +300,16 @@ type Finding struct {
 	ExceptionCheck  string `json:"exception_check,omitempty"`
 	ReviewStatus    string `json:"review_status,omitempty"`
 	ReviewReasoning string `json:"review_reasoning,omitempty"`
-	ScanID          string `json:"scan_id,omitempty"`
+	// ValidationStatus / ValidationReasoning hold the INDEPENDENT finding
+	// validation verdict (the "AI 研判兜底" stage): confirmed, rejected,
+	// uncertain, needs_evidence, review_error, or "" (unvalidated). It is
+	// orthogonal to status (machine/triage) and review_status (machine
+	// re-review), and gates the final export under --output-mode
+	// strict/balanced. It applies to every confirmed finding, not just the
+	// machine auto-confirmed ones the bounded Step 5.5 re-review covers.
+	ValidationStatus    string `json:"validation_status,omitempty"`
+	ValidationReasoning string `json:"validation_reasoning,omitempty"`
+	ScanID              string `json:"scan_id,omitempty"`
 	// Fingerprint is a content-addressed, scan-independent identity for a
 	// finding (rule_id + file + function + sink-statement text). It lets the
 	// incremental-review pipeline dedup a finding across scans and against a

@@ -335,6 +335,8 @@ func runReportCmd(ctx context.Context, args []string) int {
 	switch {
 	case hasFlag(remaining, "list-auto-confirmed"):
 		return runReportListAutoConfirmed(ctx, store, remaining)
+	case hasFlag(remaining, "list-validation"):
+		return runReportListValidation(ctx, store, remaining)
 	case hasFlag(remaining, "write"):
 		return runReportWrite(ctx, store, remaining)
 	case hasFlag(remaining, "write-json"):
@@ -345,6 +347,8 @@ func runReportCmd(ctx context.Context, args []string) int {
 		return runReportReview(ctx, store, remaining)
 	case hasFlag(remaining, "review-json"):
 		return runReportReviewJSON(ctx, store, remaining)
+	case hasFlag(remaining, "validate-json"):
+		return runReportValidateJSON(ctx, store, remaining)
 	case hasFlag(remaining, "stats"):
 		return runReportStats(ctx, store, remaining)
 	case hasFlag(remaining, "audit"):
@@ -358,7 +362,7 @@ func runReportCmd(ctx context.Context, args []string) int {
 	// concatenated flags into one argv element) would otherwise degrade into
 	// silently dumping the whole findings table. Fail loud instead.
 	printReportUsage()
-	WriteErrorJSON("no action flag: pass --list (read all findings), --stats (read-only per-type verdicts), --write-json (persist), --list-auto-confirmed (re-review), --review-json, --complete-type, or --audit")
+	WriteErrorJSON("no action flag: pass --list (read all findings), --stats (read-only per-type verdicts), --write-json (persist), --list-auto-confirmed (machine re-review), --review-json, --list-validation (independent validation), --validate-json, --complete-type, or --audit")
 	return 1
 }
 
