@@ -100,6 +100,81 @@ func runReportListAutoConfirmed(ctx context.Context, store db.Store, remaining [
 	return 0
 }
 
+// runReportListValidation handles `report --list-validation`.
+//
+// --list-validation emits every confirmed finding — machine auto-confirmed AND
+// AI triage-confirmed — that has no independent validation verdict yet, as a
+// JSON list for the final validation stage ("AI 研判兜底"). Unlike
+// --list-auto-confirmed (bounded to the machine subset for the Step 5.5 premise
+// re-review), this is the full final-validation selection set.
+//
+// Independence is enforced in the bundle shape: an AI-confirmed row is emitted
+// blind (blind=true, no first-round summary/reasoning) so the validator re-reads
+// the source instead of being anchored by the triage conclusion; a machine row
+// carries its auto-confirm basis (hint/facts) so the validator re-checks the
+// machine proof premise. Every entry carries snippet+context so the validator
+// can judge from the code without a per-finding source READ.
+func runReportListValidation(ctx context.Context, store db.Store, remaining []string) int {
+	scanID := parseStringFlag(remaining, "scan-id")
+	if scanID == "" {
+		scanID, _ = store.GetLatestScanID(ctx)
+	}
+	limit := parseIntFlag(remaining, "limit")
+	if limit < 0 {
+		limit = 0
+	}
+	findings, err := store.ListConfirmedForValidation(ctx, scanID, limit)
+	if err != nil {
+		WriteErrorJSON(fmt.Sprintf("failed to list findings for validation: %v", err))
+		return 1
+	}
+	cwd, _ := os.Getwd()
+	out := make([]map[string]interface{}, 0, len(findings))
+	for _, f := range findings {
+		entry := map[string]interface{}{
+			"id":        f.ID,
+			"rule_id":   f.RuleID,
+			"vuln_type": f.VulnType,
+			"file":      f.FilePath,
+			"line":      f.LineNumber,
+			"function":  f.FunctionName,
+			"variable":  f.Variable,
+			"origin":    findingOrigin(f),
+			"snippet":   report.SourceLineText(f.FilePath, f.LineNumber, cwd),
+			"context":   report.SourceWindowText(f.FilePath, f.LineNumber, reviewContextLines, cwd),
+		}
+		// Machine rows keep their proof basis so the validator re-checks the
+		// premise; AI rows are blinded (no first-round conclusion) so the
+		// validator derives its own hypothesis from the source first.
+		if f.Status == db.StatusAutoConfirmed {
+			entry["blind"] = false
+			entry["summary"] = f.Summary
+			hint, facts := autoConfirmBasis(f.Properties)
+			if hint != "" {
+				entry["hint"] = hint
+			}
+			if len(facts) > 0 {
+				entry["facts"] = facts
+			}
+		} else {
+			entry["blind"] = true
+		}
+		out = append(out, entry)
+	}
+	_ = WriteJSON(map[string]interface{}{"findings": out, "count": len(out)})
+	return 0
+}
+
+// findingOrigin labels a finding's first-pass verdict source for the validation
+// bundle: "machine" for a pipeline auto-confirmed row, "ai" for an AI
+// triage-confirmed row.
+func findingOrigin(f *db.Finding) string {
+	if f.Status == db.StatusAutoConfirmed {
+		return "machine"
+	}
+	return "ai"
+}
+
 // runReportList handles `report --list`, the read-all-findings mode.
 func runReportList(ctx context.Context, store db.Store, remaining []string) int {
 	statusFilter := parseStringFlag(remaining, "status")

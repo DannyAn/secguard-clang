@@ -39,6 +39,26 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		return 1
 	}
 
+	// Output mode gates how the independent validation verdict
+	// (validation_status) shapes the final export:
+	//   legacy   — validation ignored; the pre-validation confirmed set exports
+	//              (the historical behaviour, backward compatible).
+	//   balanced — validation verdicts applied where present; unvalidated /
+	//              uncertain / needs_evidence / review_error findings are
+	//              deferred (never exported as confirmed).
+	//   strict   — only validation-confirmed findings reach the confirmed
+	//              export; everything else is deferred or rejected.
+	outputMode := parseStringFlag(remaining, "output-mode")
+	if outputMode == "" {
+		outputMode = "legacy"
+	}
+	switch outputMode {
+	case "legacy", "balanced", "strict":
+	default:
+		WriteErrorJSON(fmt.Sprintf("invalid --output-mode %q (expected strict|balanced|legacy)", outputMode))
+		return 1
+	}
+
 	// The AI-stage timing and the covered/in-flight ledger are derived from the
 	// settlement reports the subagents write into .sgre/.tmp. The command
 	// contract's happy path is `report --complete-type` + `report --audit`; it
@@ -128,11 +148,15 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 	// absolute vs truncated double-write), and normalize paths to absolute so
 	// every downstream report resolves source + embeds code context.
 	scanFindings = dedupeAndNormalizeFindings(ctx, store, scanFindings)
+	// The independent-validation gate: under strict/balanced, the confirmed
+	// export set is the validation-confirmed subset, and the deferred/rejected
+	// remainder is surfaced instead of being silently exported as confirmed.
+	exportFindings, validationCounts := gateFindingsForExport(scanFindings, outputMode)
 	type vulnCounts struct {
 		confirmed, suspected, autoConfirmed, reviewedOut int
 	}
 	countsByVuln := make(map[string]*vulnCounts)
-	for _, f := range scanFindings {
+	for _, f := range exportFindings {
 		vt := f.VulnType
 		if vt == "" {
 			vt = planner.TypeForCWE(f.RuleID)
@@ -206,7 +230,7 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 	// can never disagree about how big the scan was or how many issues it
 	// found. Verdict figures are re-derived from the findings table, never
 	// from a second source.
-	overview := buildScanOverview(ctx, store, scanID, stats, scanFindings, audits)
+	overview := buildScanOverview(ctx, store, scanID, stats, exportFindings, audits)
 	overview.Partial = allowPartial
 	// Completeness signals are computed regardless of --output-dir so a
 	// `report --audit` run without an output dir still surfaces them: a
@@ -219,16 +243,23 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		return 1
 	}
 
-	// Machine (auto-confirmed) verdicts were written WITHOUT AI review; the
-	// re-review pass is what corrects a wrong one. A type with 0 candidates
-	// gets no subagent, so its auto-confirmed findings can be audited
-	// unreviewed — a real defect then reaches the final report machine-stamped
-	// and an FP reaches it as a false positive. Count them so the audit
-	// envelope says so instead of finalizing silently.
-	unreviewed, err := unreviewedAutoConfirmedCount(ctx, store, scanID)
-	if err != nil {
-		WriteErrorJSON(fmt.Sprintf("failed to count unreviewed auto-confirmed findings: %v", err))
-		return 1
+	// Machine (auto-confirmed) verdicts were written WITHOUT the legacy machine
+	// re-review; that re-review pass is what corrects a wrong one in LEGACY
+	// mode. A type with 0 candidates gets no subagent, so its auto-confirmed
+	// findings can be audited unreviewed — a real defect then reaches the final
+	// report machine-stamped and an FP reaches it as a false positive. Count
+	// them so the audit envelope says so instead of finalizing silently. Under
+	// strict/balanced the independent validation gate (surfaced as
+	// `validation.deferred`) is the authoritative unvalidated signal, so the
+	// legacy re-review warning is suppressed there to avoid steering the
+	// orchestrator back to --list-auto-confirmed/--review-json.
+	unreviewed := 0
+	if outputMode == "legacy" {
+		unreviewed, err = unreviewedAutoConfirmedCount(ctx, store, scanID)
+		if err != nil {
+			WriteErrorJSON(fmt.Sprintf("failed to count unreviewed auto-confirmed findings: %v", err))
+			return 1
+		}
 	}
 
 	if outputDir != "" {
@@ -246,7 +277,7 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		if allowPartial {
 			writeSarif = report.WriteSarifFromFindingsPartial
 		}
-		if err := writeSarif(sarifPath, "", scanFindings); err != nil {
+		if err := writeSarif(sarifPath, "", exportFindings); err != nil {
 			WriteErrorJSON(fmt.Sprintf("failed to write result.sarif: %v", err))
 			return 1
 		}
@@ -254,7 +285,7 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		// human-readable report shows confirmed verdicts only, not the
 		// candidate-stage leads that writeReport emitted at scan time.
 		reportPath := filepath.Join(outputDir, report.ReportFile)
-		if err := report.WriteReportFromFindings(reportPath, "", scanFindings, overview); err != nil {
+		if err := report.WriteReportFromFindings(reportPath, "", exportFindings, overview); err != nil {
 			WriteErrorJSON(fmt.Sprintf("failed to write report.md: %v", err))
 			return 1
 		}
@@ -262,7 +293,7 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		// export for the development team to locate, analyze, and confirm
 		// every actionable finding inside a spreadsheet (dismissed excluded).
 		xlsxPath := filepath.Join(outputDir, report.ResultXlsxFile)
-		if err := report.WriteXlsxFromFindings(xlsxPath, "", scanFindings); err != nil {
+		if err := report.WriteXlsxFromFindings(xlsxPath, "", exportFindings); err != nil {
 			WriteErrorJSON(fmt.Sprintf("failed to write result.xlsx: %v", err))
 			return 1
 		}
@@ -293,7 +324,7 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		// Rebuild findings/ from the DB so the review surface holds exactly
 		// the actionable verdicts: dismissed entries and never-classified
 		// leftovers are swept out instead of being handed to a reviewer.
-		rec, err := report.ReconcileFindings(outputDir, scanFindings)
+		rec, err := report.ReconcileFindings(outputDir, exportFindings)
 		if err != nil {
 			WriteErrorJSON(fmt.Sprintf("failed to reconcile findings dir: %v", err))
 			return 1
@@ -331,6 +362,10 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		if aiTiming.TotalMS > 0 {
 			out["ai_stage"] = aiTiming
 		}
+		if outputMode != "legacy" {
+			out["output_mode"] = outputMode
+			out["validation"] = validationCounts.envelope()
+		}
 
 		// A finding with no scan_id has no scan directory, so its verdict
 		// file cannot be placed or reconciled. Surface it instead of
@@ -342,7 +377,7 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		// rule_id with no known vuln_type, a write error), say so instead of
 		// shipping a review surface that is silently short.
 		confirmedResults := 0
-		for _, f := range scanFindings {
+		for _, f := range exportFindings {
 			if f.FinalStatus() == "confirmed" {
 				confirmedResults++
 			}
@@ -367,8 +402,58 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 		if aiTiming.TotalMS > 0 {
 			out["ai_stage"] = aiTiming
 		}
+		if outputMode != "legacy" {
+			out["output_mode"] = outputMode
+			out["validation"] = validationCounts.envelope()
+		}
 		auditNoticeFields(out, orphans, unreviewed, overview.Unclassified)
 		_ = WriteJSON(out)
 	}
 	return 0
+}
+
+// validationCounts tallies how the independent validation stage shaped the
+// confirmed set under --output-mode strict/balanced.
+type validationCounts struct {
+	ValidatedConfirmed int
+	ValidatedRejected  int
+	Deferred           int
+}
+
+func (v validationCounts) envelope() map[string]interface{} {
+	return map[string]interface{}{
+		"validated_confirmed": v.ValidatedConfirmed,
+		"validation_rejected": v.ValidatedRejected,
+		"deferred":            v.Deferred,
+	}
+}
+
+// gateFindingsForExport returns the findings that reach the final confirmed
+// export under the given output mode. In legacy mode the pre-validation
+// confirmed set is returned unchanged (backward compatible). In strict/balanced
+// mode only validation-confirmed findings pass; the confirmed-but-rejected
+// findings are tallied as rejected and the rest (unvalidated / uncertain /
+// needs_evidence / review_error) as deferred, so the audit reports them instead
+// of silently exporting an unvalidated verdict as final.
+func gateFindingsForExport(findings []*db.Finding, mode string) ([]*db.Finding, validationCounts) {
+	if mode == "legacy" {
+		return findings, validationCounts{}
+	}
+	var export []*db.Finding
+	var vc validationCounts
+	for _, f := range findings {
+		if f.FinalStatus() != "confirmed" {
+			continue
+		}
+		switch f.ValidationStatus {
+		case db.ValidationConfirmed:
+			export = append(export, f)
+			vc.ValidatedConfirmed++
+		case db.ValidationRejected:
+			vc.ValidatedRejected++
+		default: // "", uncertain, needs_evidence, review_error
+			vc.Deferred++
+		}
+	}
+	return export, vc
 }

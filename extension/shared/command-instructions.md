@@ -946,10 +946,10 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
     machine proof is only as good as its premise, and production measured a 75%
     false-positive rate on the `uninit` tier (macro for-init writes, block-scope
     `extern` declarations, output-parameter fills). Step 5.5 below is the
-    bounded verification pass for exactly those rows; it lists them via
-    `report --list-auto-confirmed` (or `status --per-type` unreviewed) and writes
-    verdicts with `--review-json` — NOT the removed
-    per-candidate re-review loop (no re-derivation of every proof). The final free-form judgment is
+    independent finding validation pass for EVERY confirmed finding — the machine
+    auto-confirmed rows AND the AI triage-confirmed rows; it lists them via
+    `report --list-validation` and writes verdicts with `--validate-json` — NOT a
+    per-candidate re-review loop. The final free-form judgment is
     still done by the SAME AI agent (the security-auditor subagent's own LLM) as
     it classifies candidates — there is NO separate or customer-configured LLM
     anywhere in the pipeline.
@@ -964,69 +964,70 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
    `<output_dir>/result.sarif` is non-empty and `findings/` has files; if not, a
    write did not land — find the `per_finding_warning` and fix it.
 
-   **Step 5.5 — 机器判定终审复核（让 `result.sarif` 直接可提单）:** run ONCE per
-   scan, AFTER the audit above. Scope = ONLY the rows the pipeline proved by itself
-   (`status='auto-confirmed'`); candidates the AI already classified are done.
+   **Step 5.5 — 独立告警验证（Independent Finding Validation，AI 研判兜底）:** run
+   ONCE per scan, AFTER the baseline audit above. Scope = EVERY confirmed finding —
+   the machine `auto-confirmed` rows AND the AI `confirmed` rows — so the final
+   export is gated by an independent validation verdict, not by the first-pass
+   conclusion alone. This is the automated form of the manual "深度分析消除误报"
+   pass: it re-reads the real source and may overturn either first-pass verdict.
 
-   a. List them (absolute DB path; the `findings` table is the documented query
-      surface): `secguard db "SELECT id, rule_id, file_path, line_number,
-      function_name, variable, properties FROM findings WHERE
-      scan_id='<scan_id>' AND status='auto-confirmed' ORDER BY id" --db <abs db>`.
-      `properties` already carries the proof basis
-      (`auto_confirm_evidence` / `auto_confirm_hint_tokens` /
-      `auto_confirm_verdict_facts`).
-   b. Judge each row against its type's machine-proof PREMISE. Settle it from the
-      row whenever possible and open the source only when the row cannot:
-
-      | CWE | premise the machine proof assumes | dismiss when |
-      |---|---|---|
-      | CWE-457 uninit | `certain-uninit` / `init@none` = "never written" | the variable is written by a macro (`macro-context` in its hints, or its name appears in a macro invocation in the window), is a block-scope `extern`/`static`, the struct is written field-by-field before the read. A row whose hints carry `init@branch`/`init@error-path` contradicts the `init@none` premise → dismiss citing the token. A row passed as `&var` to an IN-SCAN callee is dismissed only when that callee's body writes `*var` (cite file:line); a callee outside the scan stays `unverified` |
-      | CWE-476 null-deref | `null@cfg-proof` = "NULL reaches on every path" | the dereference sits in a macro that may assign the pointer (an iteration macro's loop header) |
-      | CWE-134 format-string | a non-literal format reaches a sink | every in-tree caller of the format parameter passes a literal (`callsites@N:all-literal`) |
-      | CWE-369 divide-by-zero | a proved-zero / non-zero-constant divisor | a zero guard sits in the ±20-line window before the division |
-      | other | the proof class named in the row's facts | a concrete `file:line` in the source contradicts the premise |
-
-   c. Write the dismissals in ONE batch (no per-row subprocess), every reason citing
+   a. List them (absolute DB path): `secguard report --list-validation --scan-id
+      <scan_id> --db <abs db>`. Each entry carries `id`, `rule_id`, `vuln_type`,
+      `file`, `line`, `function`, `variable`, `origin` (`machine` | `ai`),
+      `snippet` + `context`, and a `blind` flag.
+   b. **Blind protocol (independence is mandatory):** an `ai` row is emitted
+      `blind: true` — its first-round summary/reasoning is deliberately stripped so
+      the validator is NOT anchored by the triage conclusion. A `machine` row is
+      `blind: false` and carries its auto-confirm premise (`hint`/`facts`) so the
+      validator re-checks the machine proof premise. Judge in this order:
+      (1) read the source (embedded snippet/context, or ≤5 raw source reads) and
+      write your OWN defect hypothesis from the location identity alone;
+      (2) before `confirmed`, actively search for counter-evidence — guards,
+      caller/callee contracts, length checks, idiom/layout conventions, macro and
+      struct definitions, resource-release paths, alternative explanations — and
+      record the search in the reasoning (a `confirmed` without a recorded
+      counter-evidence search is invalid);
+      (3) only then compare against the first-pass conclusion.
+   c. **Fail-loud epistemology:** a decisive missing fact (a key symbol or caller
+      that cannot be located) must NOT be confirmed from the premise alone — write
+      `needs_evidence` and name the missing symbol. Never guess, never fill a gap
+      with model prior, never treat a first-pass summary as a fact.
+   d. Write the verdicts in ONE batch (no per-row subprocess), every reason citing
       a `file:line` fact: first write the JSON array to `<file.json>` with the
       Write tool — **never** inline it through `python3 -c '...'` or a shell heredoc,
-      because a backtick or `$(` inside `review_reasoning` (a quoted C expression
-      like `p->f` or a macro) triggers shell command substitution and the reason
-      lands in the DB already corrupted. Then
-      `secguard report --review-json <file.json> --db <abs db>`
-      with `[{"id":<id>,"review_status":"dismissed","review_reasoning":"<file:line +
-      why-safe>"}]`. Rows you keep ALSO need a write — batch them as
-      `[{"id":<id>,"review_status":"confirmed","review_reasoning":"<premise holds>"}]`
-      in the same `--review-json` call (or a second one), so the
-      `unreviewed_auto_confirmed` warning clears and `result.sarif` is final. A row you
-       CANNOT settle — the decisive fact is neither in the row nor readable
-       within the step's source budget — is written
-       `"review_status":"needs_more_evidence"` with `review_reasoning` naming the
-       MISSING fact (not "unsafe", not a bare "insufficient context"): it keeps the
-       first-pass (machine) verdict — an inconclusive review must never drop a
-       potential real defect — and is exported with a
-       `review_status: needs_more_evidence` SARIF marker so the inconclusive rate is
-       observable. `needs_more_evidence` is NOT a dismissal and NOT a fresh
-       confirmation; use it only after spending the row + source budget, never as a
-       default. On
-      OpenCode, write the same batch through the `secguard_review` tool's `reviews`
-      param (it wraps `--review-json`); list the rows through its
-      `list_auto_confirmed` param (the auto-confirmed rows carry `review_status`
-      NULL until this step, so the listing returns exactly the unreviewed set) or
-      with the `secguard_db` raw SQL of step a.
-   d. Run the **final audit** ONCE so `result.sarif` / `report.md` / `findings/` reflect the
-      dismissals — the regenerated `result.sarif` is the deliverable. Do not pass
-       `--ai-duration-ms`: the self-measured AI stage comes from the settlement
-       files, and Step 5.5 runs after them, so its time is orchestrator overhead —
-       note "5.5 耗时计入编排开销" in the observations table. Pass the flag ONLY
-       as an override on a host that cannot write settlement files.
-   e. Budget: bounded. With more than ~40 machine findings, verify the
-      assignment-based premises first (CWE-457 / CWE-476) and record the remainder as
-      "machine verdicts unverified" in the report's limitations. Never read source for
-      a row the checklist above settles from the row itself.
-   f. **Failure downgrade:** a 5.5 sub-step failure (SQL error, `--review-json`
-       reject, audit failure) does NOT block Step 6 — add one observations-table
-       row `| 5.5 | 机器判定终审未完成：<failed sub-step/reason>；result.sarif 含未复核 auto-confirmed |`
-       and continue. Omit the row when 5.5 completes.
+      because a backtick or `$(` inside the reasoning (a quoted C expression like
+      `p->f` or a macro) triggers shell command substitution and the reason lands in
+      the DB already corrupted. Then
+      `secguard report --validate-json <file.json> --db <abs db>` with
+      `[{"id":<id>,"validation_status":"<verdict>","validation_reasoning":"<source-grounded reason>"}]`.
+      Verdicts: `confirmed` (sufficient evidence, actionable), `rejected` (proven
+      false positive, cite file:line), `uncertain` (cannot settle), `needs_evidence`
+      (a named missing fact could settle it), `review_error` (model/tool/infra
+      failure — never treated as confirmed).
+   e. Run the **final audit** ONCE with an output mode so `result.sarif` /
+      `report.md` / `findings/` reflect the validation gate:
+      `secguard report --audit --scan-id <scan_id> --output-dir <output_dir>
+      --output-mode strict`.
+      - `strict` (the 零误报 goal): only `validation_status=confirmed` findings
+        reach the confirmed export; rejected/deferred are reported, never exported.
+      - `balanced`: validation verdicts applied; unvalidated → deferred channel.
+      - `legacy`: pre-validation behaviour (no gate) — NOT the zero-false-positive
+        goal; use only for backward compatibility.
+      Do not pass `--ai-duration-ms`: the self-measured AI stage comes from the
+      settlement files, and Step 5.5 runs after them, so its time is orchestrator
+      overhead — note "5.5 耗时计入编排开销" in the observations table. Pass the
+      flag ONLY as an override on a host that cannot write settlement files.
+   f. Budget: bounded. With more than ~40 confirmed findings, validate the
+      highest-severity / highest-risk first and record the remainder as "validation
+      deferred" in the report's limitations — never silently export them as
+      validated, and never skip a high-risk finding to save time.
+   g. **Failure downgrade:** a 5.5 sub-step failure (SQL error, `--validate-json`
+      reject, model unavailable, audit failure) does NOT fabricate verdicts. Either
+      re-run the failed sub-step or fall back to `--output-mode legacy` WITH an
+      explicit observations-table row
+      `| 5.5 | 独立告警验证未完成：<failed sub-step/reason>；result.sarif 含未验证 confirmed |`
+      — never silently claim a zero-false-positive result from an unvalidated scan.
+      Omit the row when 5.5 completes.
 
    **`summary` — 全轮汇总的唯一权威（控制台/最终报告不要自己相加 `audits`）:** the
    audit response carries `summary`, the scan-wide aggregate that the per-type

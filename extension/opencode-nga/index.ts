@@ -8,6 +8,7 @@ import secguard_index from "./tools/secguard_index"
 import secguard_plan from "./tools/secguard_plan"
 import secguard_report from "./tools/secguard_report"
 import secguard_review from "./tools/secguard_review"
+import secguard_validate from "./tools/secguard_validate"
 import secguard_status from "./tools/secguard_status"
 import secguard_db from "./tools/secguard_db"
 import secguard_def from "./tools/secguard_def"
@@ -25,6 +26,7 @@ export default {
       secguard_plan,
       secguard_report,
       secguard_review,
+      secguard_validate,
       secguard_status,
       secguard_db,
       secguard_def,

@@ -199,6 +199,10 @@ Flags:
   --review-status <s>      Review verdict: confirmed | dismissed
   --review-reasoning <r>   One-line review justification
   --review-json <file>     Re-review auto-confirmed findings from a JSON array (see below)
+  --list-validation        List confirmed findings (machine + AI) with no independent validation verdict yet
+                           (AI rows are emitted blind — no first-round conclusion; machine rows carry their premise)
+  --validate-json <file>   Write independent validation verdicts from a JSON array (see below)
+  --output-mode <m>        With --audit: gate the confirmed export by validation (strict | balanced | legacy; default legacy)
   --complete-type <type>   Mark AI stage done for a vulnerability type (sets ai_stage_status=done)
   --db <path>              Path to sgre.db
   --help, -h               Show this usage
@@ -229,13 +233,23 @@ Flags:
   A missing/misspelled required key is reported by entry position. A partial
   batch exits non-zero; re-run --audit and check for unreviewed_auto_confirmed.
 
+--validate-json payload: a JSON ARRAY of objects writing the independent
+  validation verdict for confirmed findings (machine + AI). REQUIRED per object:
+  "id" (finding id from --list-validation) and "validation_status" ("confirmed" |
+  "rejected" | "uncertain" | "needs_evidence" | "review_error"); "validation_reasoning"
+  is optional:
+  [{"id":13,"validation_status":"rejected","validation_reasoning":"guarded at caller: src/a.c:9"}]
+  Only confirmed findings are validatable; a partial batch exits non-zero.
+
 Examples:
   secguard report --list
   secguard report --list --status confirmed
   secguard report --write-json /tmp/buffer-overflow.json --scan-id sc_2026-08-23_130813_395bcb
   secguard report --list-auto-confirmed --scan-id sc_2026-08-23_130813_395bcb
   secguard report --review-json /tmp/auto-confirmed-review.json
-  secguard report --audit --scan-id sc_2026-08-23_130813_395bcb --output-dir ./scans/sc_x
+  secguard report --list-validation --scan-id sc_2026-08-23_130813_395bcb
+  secguard report --validate-json /tmp/validation.json
+  secguard report --audit --scan-id sc_2026-08-23_130813_395bcb --output-dir ./scans/sc_x --output-mode strict
   secguard report --review --id 1 --review-status dismissed --review-reasoning "guarded by bounds check"`)
 }
 

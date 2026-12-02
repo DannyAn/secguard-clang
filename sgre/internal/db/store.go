@@ -161,6 +161,14 @@ type FindingStore interface {
 	// an errored review writes no verdict, so the finding stays here and is
 	// retried on the next run.
 	ListAutoConfirmedForReview(ctx context.Context, scanID string, ruleIDs []string, limit int) ([]*Finding, error)
+	// UpdateFindingValidation records the independent finding validation verdict
+	// (confirmed/rejected/uncertain/needs_evidence/review_error). It mutates only
+	// validation_status/validation_reasoning.
+	UpdateFindingValidation(ctx context.Context, id int64, validationStatus, validationReasoning string) error
+	// ListConfirmedForValidation returns every confirmed finding (machine or AI)
+	// with no independent validation verdict yet. This is the independent
+	// validation selection set.
+	ListConfirmedForValidation(ctx context.Context, scanID string, limit int) ([]*Finding, error)
 	// ListFingerprintsExcludingScanID returns the set of distinct non-empty
 	// finding fingerprints across every scan except excludeScanID. It is the
 	// incremental-review baseline: a candidate whose fingerprint is already

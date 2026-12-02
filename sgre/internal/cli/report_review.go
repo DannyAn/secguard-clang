@@ -333,3 +333,112 @@ func runReportReviewJSON(ctx context.Context, store db.Store, remaining []string
 	}
 	return 0
 }
+
+// runReportValidateJSON handles `report --validate-json`, the batch independent
+// finding validation verdict writer ("AI 研判兜底" persist path).
+//
+// --validate-json <file> records the final validation verdicts for a WHOLE batch
+// of confirmed findings in ONE subprocess + ONE transaction. Input is a JSON
+// array of {id, validation_status, validation_reasoning}. `-` or a missing value
+// reads from stdin. validation_status is one of confirmed | rejected | uncertain
+// | needs_evidence | review_error. Unlike --review-json (which only accepts the
+// machine auto-confirmed subset), this applies to EVERY confirmed finding.
+func runReportValidateJSON(ctx context.Context, store db.Store, remaining []string) int {
+	src := parseStringFlag(remaining, "validate-json")
+	var data []byte
+	var err error
+	if src == "" || src == "-" {
+		data, err = io.ReadAll(os.Stdin)
+	} else {
+		data, err = os.ReadFile(src)
+	}
+	if err != nil {
+		WriteErrorJSON(fmt.Sprintf("failed to read --validate-json input: %v", err))
+		return 1
+	}
+
+	type validateInput struct {
+		ID                  int64  `json:"id"`
+		ValidationStatus    string `json:"validation_status"`
+		ValidationReasoning string `json:"validation_reasoning"`
+	}
+	var inputs []validateInput
+	if err := json.Unmarshal(data, &inputs); err != nil {
+		WriteErrorJSON(fmt.Sprintf("failed to parse --validate-json array: %v", err))
+		return 1
+	}
+
+	validated := make([]map[string]interface{}, 0, len(inputs))
+	var errs []string
+	// Pre-fetch the validatable id set OUTSIDE the transaction (the same
+	// BEGIN IMMEDIATE read-snapshot concern as --review-json): only a finding
+	// whose post-review verdict is "confirmed" may carry a validation verdict.
+	allowed := map[int64]bool{}
+	rows, qerr := store.DB().QueryContext(ctx, `SELECT id FROM findings WHERE review_status IN ('confirmed', 'ai_confirmed') OR ((review_status IS NULL OR review_status = '' OR review_status = 'needs_more_evidence') AND status IN ('auto-confirmed', 'confirmed'))`)
+	if qerr != nil {
+		WriteErrorJSON(fmt.Sprintf("failed to load confirmable ids: %v", qerr))
+		return 1
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			WriteErrorJSON(fmt.Sprintf("failed to scan confirmable id: %v", err))
+			return 1
+		}
+		allowed[id] = true
+	}
+	rows.Close()
+
+	err = store.WithImmediateTx(ctx, func(tx db.Store) error {
+		for i, in := range inputs {
+			if in.ID == 0 {
+				errs = append(errs, fmt.Sprintf("entry %d: missing required field \"id\" (expected {\"id\": <finding id>, \"validation_status\": \"confirmed\"|\"rejected\"|\"uncertain\"|\"needs_evidence\"|\"review_error\"})", i))
+				continue
+			}
+			switch in.ValidationStatus {
+			case db.ValidationConfirmed, db.ValidationRejected, db.ValidationUncertain, db.ValidationNeedsEvidence, db.ValidationReviewError:
+			default:
+				if in.ValidationStatus == "" {
+					errs = append(errs, fmt.Sprintf("entry %d (finding %d): missing required field \"validation_status\" (expected \"confirmed\", \"rejected\", \"uncertain\", \"needs_evidence\", or \"review_error\"; a misspelled key decodes as empty)", i, in.ID))
+				} else {
+					errs = append(errs, fmt.Sprintf("entry %d (finding %d): invalid validation_status %q (expected \"confirmed\", \"rejected\", \"uncertain\", \"needs_evidence\", or \"review_error\")", i, in.ID, in.ValidationStatus))
+				}
+				continue
+			}
+			// Only a confirmed finding is validatable; a verdict for any other
+			// id must not overwrite its validation_status.
+			if !allowed[in.ID] {
+				errs = append(errs, fmt.Sprintf("finding %d — not a confirmed finding; validation only applies to confirmed findings", in.ID))
+				continue
+			}
+			if uerr := tx.UpdateFindingValidation(ctx, in.ID, in.ValidationStatus, in.ValidationReasoning); uerr != nil {
+				errs = append(errs, fmt.Sprintf("finding %d — %v", in.ID, uerr))
+				continue
+			}
+			validated = append(validated, map[string]interface{}{
+				"id": in.ID, "validation_status": in.ValidationStatus,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		WriteErrorJSON(fmt.Sprintf("failed to commit validation batch: %v", err))
+		return 1
+	}
+
+	out := map[string]interface{}{
+		"status":           "ok",
+		"validated":        validated,
+		"validation_count": len(validated),
+	}
+	if len(errs) > 0 {
+		out["status"] = "partial"
+		out["errors"] = errs
+	}
+	_ = WriteJSON(out)
+	if len(errs) > 0 {
+		return 1
+	}
+	return 0
+}
