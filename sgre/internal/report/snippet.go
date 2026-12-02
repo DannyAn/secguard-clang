@@ -293,6 +293,17 @@ func SourceWindowText(filePath string, line, ctx int, roots ...string) string {
 	return readCodeContext(filePath, line, ctx, roots...).render()
 }
 
+// SourceSpanText renders a gutter-numbered [start, end] source span (clamped to
+// the file), with `line` marked. It is the full-function source embed for the
+// independent finding validation bundle: the validator re-reads the WHOLE
+// enclosing function (guards, caller contracts, idioms) rather than a narrow
+// ±N window, so counter-evidence outside the finding line is visible without a
+// per-finding source READ. Reuses the same file cache. Returns "" when the span
+// is empty or the file cannot be read.
+func SourceSpanText(filePath string, start, end, line int, roots ...string) string {
+	return readCodeSpan(filePath, start, end, line, roots...).render()
+}
+
 // sourceLineText returns the trimmed text of a single source line, so the
 // candidate-stage report can embed the exact dereference/access statement next
 // to each candidate. Embedding it there lets the AI classifier verify the

@@ -972,22 +972,26 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
    pass: it re-reads the real source and may overturn either first-pass verdict.
 
    a. List them (absolute DB path): `secguard report --list-validation --scan-id
-      <scan_id> --db <abs db>`. Each entry carries `id`, `rule_id`, `vuln_type`,
-      `file`, `line`, `function`, `variable`, `origin` (`machine` | `ai`),
-      `snippet` + `context`, and a `blind` flag.
-   b. **Blind protocol (independence is mandatory):** an `ai` row is emitted
-      `blind: true` — its first-round summary/reasoning is deliberately stripped so
-      the validator is NOT anchored by the triage conclusion. A `machine` row is
-      `blind: false` and carries its auto-confirm premise (`hint`/`facts`) so the
-      validator re-checks the machine proof premise. Judge in this order:
-      (1) read the source (embedded snippet/context, or ≤5 raw source reads) and
-      write your OWN defect hypothesis from the location identity alone;
+      <scan_id> --db <abs db>`. Each entry carries ONLY the location identity
+      (`id`, `rule_id`, `vuln_type`, `file`, `line`, `function`, `variable`,
+      `origin` = `machine`|`ai`) + `source` (the RAW enclosing-function source,
+      gutter-numbered). There is NO first-round summary/reasoning, NO auto-confirm
+      `hint`/`facts`, NO suspicion level, NO evidence fragments — for EITHER
+      origin. This is what makes the fallback genuinely independent: the validator
+      physically cannot re-walk the pipeline's distilled evidence (the failure mode
+      where “深度研判” just re-confirmed the same conclusions).
+   b. **Blind protocol (structural, not just prompt-level):** every row is blind.
+      Judge in this order:
+      (1) read `source` (the whole function, not just the finding line) and write
+      your OWN defect hypothesis from the code alone;
       (2) before `confirmed`, actively search for counter-evidence — guards,
       caller/callee contracts, length checks, idiom/layout conventions, macro and
       struct definitions, resource-release paths, alternative explanations — and
       record the search in the reasoning (a `confirmed` without a recorded
       counter-evidence search is invalid);
-      (3) only then compare against the first-pass conclusion.
+      (3) a guard/contract visible in `source` that makes the finding safe →
+      `rejected` (cite the file:line), even when the machine or the triage
+      confirmed it.
    c. **Fail-loud epistemology:** a decisive missing fact (a key symbol or caller
       that cannot be located) must NOT be confirmed from the premise alone — write
       `needs_evidence` and name the missing symbol. Never guess, never fill a gap

@@ -108,12 +108,14 @@ func runReportListAutoConfirmed(ctx context.Context, store db.Store, remaining [
 // --list-auto-confirmed (bounded to the machine subset for the Step 5.5 premise
 // re-review), this is the full final-validation selection set.
 //
-// Independence is enforced in the bundle shape: an AI-confirmed row is emitted
-// blind (blind=true, no first-round summary/reasoning) so the validator re-reads
-// the source instead of being anchored by the triage conclusion; a machine row
-// carries its auto-confirm basis (hint/facts) so the validator re-checks the
-// machine proof premise. Every entry carries snippet+context so the validator
-// can judge from the code without a per-finding source READ.
+// Independence is STRUCTURAL, not just prompt-level: every entry carries ONLY
+// the location identity (file/line/function/variable/origin) + the RAW
+// enclosing-function source. There is NO first-round summary/reasoning, NO
+// auto-confirm hint/facts, NO suspicion level, NO evidence fragments — so the
+// validator physically cannot "re-walk" the pipeline's distilled evidence. It
+// must derive its own defect hypothesis from the source, which is exactly the
+// property that makes the manual "深度研判" pass eliminate false positives the
+// triage left behind.
 func runReportListValidation(ctx context.Context, store db.Store, remaining []string) int {
 	scanID := parseStringFlag(remaining, "scan-id")
 	if scanID == "" {
@@ -140,29 +142,34 @@ func runReportListValidation(ctx context.Context, store db.Store, remaining []st
 			"function":  f.FunctionName,
 			"variable":  f.Variable,
 			"origin":    findingOrigin(f),
-			"snippet":   report.SourceLineText(f.FilePath, f.LineNumber, cwd),
-			"context":   report.SourceWindowText(f.FilePath, f.LineNumber, reviewContextLines, cwd),
-		}
-		// Machine rows keep their proof basis so the validator re-checks the
-		// premise; AI rows are blinded (no first-round conclusion) so the
-		// validator derives its own hypothesis from the source first.
-		if f.Status == db.StatusAutoConfirmed {
-			entry["blind"] = false
-			entry["summary"] = f.Summary
-			hint, facts := autoConfirmBasis(f.Properties)
-			if hint != "" {
-				entry["hint"] = hint
-			}
-			if len(facts) > 0 {
-				entry["facts"] = facts
-			}
-		} else {
-			entry["blind"] = true
+			"source":    validationSource(ctx, store, f, cwd),
 		}
 		out = append(out, entry)
 	}
 	_ = WriteJSON(map[string]interface{}{"findings": out, "count": len(out)})
 	return 0
+}
+
+// validationSource embeds the RAW enclosing-function source for a finding, with
+// a wide local-window fallback when the function span cannot be resolved. It
+// deliberately embeds NO pipeline conclusion — only the code itself — so the
+// validator derives its own hypothesis and can see guards/contracts outside the
+// finding line that would overturn the first-pass verdict.
+func validationSource(ctx context.Context, store db.Store, f *db.Finding, cwd string) string {
+	if f.FunctionName != "" {
+		if file, err := store.GetFileByPath(ctx, f.FilePath); err == nil && file != nil {
+			if funcs, err := store.ListFunctionsByFile(ctx, file.ID); err == nil {
+				for _, fn := range funcs {
+					if fn.Name == f.FunctionName && fn.StartLine > 0 && fn.EndLine >= fn.StartLine {
+						if s := report.SourceSpanText(f.FilePath, fn.StartLine, fn.EndLine, f.LineNumber, cwd); s != "" {
+							return s
+						}
+					}
+				}
+			}
+		}
+	}
+	return report.SourceWindowText(f.FilePath, f.LineNumber, report.CandidateContextLines, cwd)
 }
 
 // findingOrigin labels a finding's first-pass verdict source for the validation

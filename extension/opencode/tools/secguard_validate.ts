@@ -21,7 +21,7 @@ async function withKill(proc: { text(): Promise<string>, kill(): void }, ms: num
 
 export default tool({
   description:
-    "Independent finding validation (Step 5.5 'AI 研判兜底' of command-instructions.md): validations=[...] maps to `report --validate-json` in ONE idempotent batch. validation_status 'confirmed' gates the finding into the final confirmed export under --output-mode strict/balanced; 'rejected' marks it a proven false positive; 'uncertain'/'needs_evidence'/'review_error' defer it (never treated as confirmed). With no validations, the tool lists every confirmed finding (machine auto-confirmed AND AI triage-confirmed) awaiting validation via `report --list-validation` — AI rows are emitted blind (no first-round conclusion) so the validator re-reads the source independently.",
+    "Independent finding validation (Step 5.5 'AI 研判兜底' of command-instructions.md): validations=[...] maps to `report --validate-json` in ONE idempotent batch. validation_status 'confirmed' gates the finding into the final confirmed export under --output-mode strict/balanced; 'rejected' marks it a proven false positive; 'uncertain'/'needs_evidence'/'review_error' defer it (never treated as confirmed). With no validations, the tool lists every confirmed finding (machine auto-confirmed AND AI triage-confirmed) awaiting validation via `report --list-validation` — every row carries ONLY location identity + raw enclosing-function source (no first-round summary/reasoning, no hint/facts), so the validator cannot re-walk the triage's evidence and must derive its own hypothesis from the source.",
   args: {
     scan_id: tool.schema
       .string()
