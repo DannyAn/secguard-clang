@@ -336,6 +336,51 @@ func TestRegistry_BufferOverflowFormatOverflowConfidence(t *testing.T) {
 		t.Errorf("buffer-overflow CategoryConfidence[format_overflow_var] = %q, want suspected (non-constant argument only possible, not provable)", got)
 	}
 }
+func TestReadableNameForCWE(t *testing.T) {
+	cases := map[string]string{
+		// Canonical CWEs → the owning type's name (readable, unchanged).
+		"CWE-476": "null-deref",
+		"CWE-787": "buffer-overflow",
+		"CWE-78":  "injection",
+		"CWE-190": "integer-overflow",
+		"CWE-484": "switch-fallthrough",
+		"CWE-369": "divide-by-zero",
+		"CWE-834": "loop-bound",
+		// Sub-category CWEs → the kebab-ized category key (the fix: no raw
+		// "CWE-89" in result.sarif).
+		"CWE-89":  "sql-injection",
+		"CWE-88":  "argument-injection",
+		"CWE-91":  "xml-injection",
+		"CWE-93":  "crlf-injection",
+		"CWE-117": "log-injection",
+		"CWE-478": "missing-default",
+		"CWE-758": "shift-count-ub",
+		"CWE-754": "secure-constraint-violation",
+		"CWE-732": "world-writable-file",
+		"CWE-606": "unchecked-input-bound",
+		// Legacy CWEs → the historical category name they stood for.
+		"CWE-326": "undersized-key",
+		"CWE-338": "weak-random",
+		"CWE-762": "mismatched-deallocation",
+	}
+	for cwe, want := range cases {
+		if got := ReadableNameForCWE(cwe); got != want {
+			t.Errorf("ReadableNameForCWE(%q) = %q, want %q", cwe, got, want)
+		}
+	}
+	// Unknown / empty identifiers return "" so the caller falls back to the
+	// raw CWE string rather than inventing a name.
+	if got := ReadableNameForCWE("CWE-9999"); got != "" {
+		t.Errorf("ReadableNameForCWE(unknown) = %q, want empty", got)
+	}
+	if got := ReadableNameForCWE(""); got != "" {
+		t.Errorf("ReadableNameForCWE(empty) = %q, want empty", got)
+	}
+	if got := ReadableNameForCWE("cwe-89"); got != "sql-injection" {
+		t.Errorf("ReadableNameForCWE(case-insensitive) = %q, want sql-injection", got)
+	}
+}
+
 func TestCWEForCategory_Injection(t *testing.T) {
 	cases := []struct {
 		category string
