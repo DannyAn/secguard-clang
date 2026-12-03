@@ -194,6 +194,13 @@ func constantAllocationSize(bc *bufCtx, f *db.Function, varName string) int {
 		if len(callArgs) == 0 {
 			return 0
 		}
+		// A heuristic wrapper allocator (matches IsAllocator's "alloc"/"_new"
+		// substring but is not a declared byte-size allocator) whose call has
+		// more than one argument must not have its first argument read as a
+		// capacity: `svn_malloc(module, size)` is not a `module`-byte allocation.
+		if !isByteSizeAllocator(name) && len(callArgs) != 1 {
+			return 0
+		}
 		n := parseConstantIndex(strings.TrimSpace(callArgs[0].Text()))
 		if n <= 0 {
 			return 0

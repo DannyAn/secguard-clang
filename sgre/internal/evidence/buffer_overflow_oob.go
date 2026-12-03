@@ -306,6 +306,12 @@ func findArraySize(bc *bufCtx, f *db.Function, arrName string, useLine int) int 
 		}
 	}
 	if best <= 0 {
+		// A block-scope declaration inside f shadows any file-scope array of the
+		// same name; the tree-wide census must not fabricate that array's count
+		// as the local's capacity.
+		if localDeclShadows(bc, f, arrName, useLine) {
+			return 0
+		}
 		// A file-scope array declared in a header (`extern char g_buf[256];`) is
 		// not in this file's declarations; resolve it from the tree-wide census.
 		if g, ok := bc.facts.GlobalArray(arrName); ok {
@@ -313,6 +319,38 @@ func findArraySize(bc *bufCtx, f *db.Function, arrName string, useLine int) int 
 		}
 	}
 	return best
+}
+
+// localDeclShadows reports whether a block-scope declaration inside f whose
+// scope covers useLine introduces name. A local heap pointer named `stat` must
+// shadow a file-scope `stat[1]` in another file: the tree-wide GlobalArray
+// census would otherwise read the file-scope count as the local's capacity.
+func localDeclShadows(bc *bufCtx, f *db.Function, name string, useLine int) bool {
+	for _, decl := range bc.decls {
+		if !funcLineRange(f, decl.StartLine()) {
+			continue
+		}
+		if useLine > 0 && (decl.StartLine() > useLine || enclosingScopeEnd(decl) < useLine) {
+			continue
+		}
+		if declarationDeclaresName(decl, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// declarationDeclaresName reports whether a declaration introduces name via any
+// of its declarators (array, pointer, function, or a bare identifier).
+func declarationDeclaresName(decl parser.Node, name string) bool {
+	for _, kind := range []string{"init_declarator", "array_declarator", "pointer_declarator", "function_declarator"} {
+		for _, d := range decl.FindAll(kind) {
+			if extractDeclaratorName(d) == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isFileScopeDecl reports whether a declaration node lives at file scope — i.e.
