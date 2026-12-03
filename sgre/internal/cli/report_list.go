@@ -72,14 +72,16 @@ func runReportListAutoConfirmed(ctx context.Context, store db.Store, remaining [
 			"summary":   f.Summary,
 			"reasoning": f.Reasoning,
 			"snippet":   report.SourceLineText(f.FilePath, f.LineNumber, cwd),
-			// context is the ±reviewContextLines window around the finding.
+			// context is the ±CandidateContextLines window around the finding
+			// (the same window the candidate evidence files and the validation
+			// bundle use).
 			// The false-positive judgment this listing feeds ("the result IS
 			// checked", "the buffer is never used") needs the statement's
 			// neighbours; a single-line snippet forced one source READ per
 			// re-review, which is exactly the cost the snippet exists to
 			// remove. Kept beside snippet (not replacing it) so a consumer
 			// that only needs the statement still gets one line.
-			"context": report.SourceWindowText(f.FilePath, f.LineNumber, reviewContextLines, cwd),
+			"context": report.SourceWindowText(f.FilePath, f.LineNumber, report.CandidateContextLines, cwd),
 		}
 		// hint/facts carry the SAME distilled basis the initial
 		// classification saw (Evidence Contract v2): the pipeline's hint
@@ -151,17 +153,21 @@ func runReportListValidation(ctx context.Context, store db.Store, remaining []st
 }
 
 // validationSource embeds the RAW enclosing-function source for a finding, with
-// a wide local-window fallback when the function span cannot be resolved. It
-// deliberately embeds NO pipeline conclusion — only the code itself — so the
-// validator derives its own hypothesis and can see guards/contracts outside the
-// finding line that would overturn the first-pass verdict.
+// a ±CandidateContextLines local-window fallback when the function span cannot
+// be resolved or is too large. It deliberately embeds NO pipeline conclusion —
+// only the code itself — so the validator derives its own hypothesis and can
+// see guards/contracts outside the finding line that would overturn the
+// first-pass verdict. The L2 "cheap full function" budget (≤
+// report.MaxFunctionContextLines) bounds the bundle so an obvious finding is
+// judged straight from the embedded source without a per-finding READ, while a
+// huge function falls back to the local window instead of a function dump.
 func validationSource(ctx context.Context, store db.Store, f *db.Finding, cwd string) string {
 	if f.FunctionName != "" {
 		if file, err := store.GetFileByPath(ctx, f.FilePath); err == nil && file != nil {
 			if funcs, err := store.ListFunctionsByFile(ctx, file.ID); err == nil {
 				for _, fn := range funcs {
 					if fn.Name == f.FunctionName && fn.StartLine > 0 && fn.EndLine >= fn.StartLine {
-						if s := report.SourceSpanText(f.FilePath, fn.StartLine, fn.EndLine, f.LineNumber, cwd); s != "" {
+						if s := report.SourceFunctionText(f.FilePath, fn.StartLine, fn.EndLine, f.LineNumber, cwd); s != "" {
 							return s
 						}
 					}

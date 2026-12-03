@@ -10,9 +10,12 @@
 
 ## Code Context
 
-`<ROOT>/src/a.c:4-20` — line 19 is the reported location.
+`<ROOT>/src/a.c:1-20` — line 19 is the reported location.
 
 ```c
+   1 | #include <stdlib.h>
+   2 |
+   3 | int read_value(const char *p) {
    4 |     return *p;
    5 | }
    6 |

@@ -10,7 +10,7 @@
 
 ## Code Context
 
-`<ROOT>/src/a.c:1-19` — line 4 is the reported location.
+`<ROOT>/src/a.c:1-20` — line 4 is the reported location.
 
 ```c
    1 | #include <stdlib.h>
@@ -32,6 +32,7 @@
   17 |
   18 | int unchecked(int *p) {
   19 |     return p[0];
+  20 | }
 ```
 
 ## Evidence

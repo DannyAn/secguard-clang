@@ -338,7 +338,7 @@ func (o *ScanOutput) writeCandidates(packages []*planner.PlanResult) error {
 			}
 
 			// The taint origin statement, so the classifier never has to take
-			// the fragment's word for it nor hunt for it inside the ±8 Code
+			// the fragment's word for it nor hunt for it inside the local Code
 			// Context window: the source is frequently farther from the sink
 			// than the window reaches (that gap is E-05's whole point).
 			if isTaintVulnType(pkg.VulnerabilityType) && c.SourceLine > 0 {
@@ -474,14 +474,10 @@ func (o *ScanOutput) writeCandidates(packages []*planner.PlanResult) error {
 	return nil
 }
 
-// maxFunctionContextLines is the L2 "cheap full function" budget: a candidate
-// whose enclosing function body spans at most this many lines embeds the WHOLE
-// function (signature → candidate) instead of the L1 local window, because a
-// function that small is cheap to show and showing it whole never truncates at
-// a function boundary. A larger function falls back to the L1 window + the
-// source→sink widening, so one candidate never turns into a function dump
-// (issue #330 §3 L2: "超长函数不能静默截断后仍标记为完整函数上下文").
-const maxFunctionContextLines = 60
+// maxFunctionContextLines aliases the exported L2 budget so the candidate
+// evidence renderer and the independent validation bundle apply the same
+// "cheap full function" policy (issue #330 §3 L2: "超长函数不能静默截断后仍标记为完整函数上下文").
+const maxFunctionContextLines = MaxFunctionContextLines
 
 // candidateContext resolves the Code Context region for one candidate, in the
 // layered-context order (issue #330):
@@ -620,7 +616,7 @@ func sourceSinkSpan(c planner.EvidenceItem) (int, int, bool) {
 		lo = 1
 	}
 	hi += 3
-	// Symmetric around the SINK, not around the source: the standard ±8 window
+	// Symmetric around the SINK, not around the source: the local window
 	// is the floor, so the sink's post-context (a guard/free/return AFTER the
 	// dereference) is never truncated to +3 when a source sits far before it.
 	// The pre-B5 shape [min(src)-3, max(src)+3] left 42 lines before the sink
