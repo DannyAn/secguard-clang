@@ -115,6 +115,62 @@ func TestWriteSarifFromFindings(t *testing.T) {
 	}
 }
 
+// A sub-category CWE (e.g. injection's sql_injection → CWE-89) must surface its
+// readable kebab name in the rule name and message text, not a bare "CWE-89".
+func TestWriteSarifFromFindings_SubCWEReadableName(t *testing.T) {
+	dir := t.TempDir()
+	sarifPath := filepath.Join(dir, "result.sarif")
+
+	findings := []*db.Finding{
+		{ // sub-CWE: SQL injection under the injection type.
+			RuleID: "CWE-89", Severity: "high", Confidence: 0.9,
+			Status: "confirmed", FilePath: "src/a.c", LineNumber: 13, FunctionName: "f",
+			Variable: "q",
+		},
+		{ // canonical CWE: keeps the type name.
+			RuleID: "CWE-476", Severity: "high", Confidence: 0.9,
+			Status: "confirmed", FilePath: "src/b.c", LineNumber: 20, FunctionName: "g",
+			Variable: "p",
+		},
+	}
+
+	if err := WriteSarifFromFindings(sarifPath, "", findings); err != nil {
+		t.Fatalf("WriteSarifFromFindings: %v", err)
+	}
+	data, err := os.ReadFile(sarifPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep sarifReport
+	if err := json.Unmarshal(data, &rep); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	byID := map[string]string{}
+	for _, r := range rep.Runs[0].Tool.Driver.Rules {
+		byID[r.ID] = r.Name
+	}
+	if byID["CWE-89"] != "sql-injection" {
+		t.Errorf("rule name for CWE-89 = %q, want sql-injection", byID["CWE-89"])
+	}
+	if byID["CWE-476"] != "null-deref" {
+		t.Errorf("rule name for CWE-476 = %q, want null-deref", byID["CWE-476"])
+	}
+
+	for _, r := range rep.Runs[0].Results {
+		switch r.RuleID {
+		case "CWE-89":
+			if !strings.HasPrefix(r.Message.Text, "sql-injection") {
+				t.Errorf("CWE-89 message text = %q, want sql-injection prefix", r.Message.Text)
+			}
+		case "CWE-476":
+			if !strings.HasPrefix(r.Message.Text, "null-deref") {
+				t.Errorf("CWE-476 message text = %q, want null-deref prefix", r.Message.Text)
+			}
+		}
+	}
+}
+
 // sarifVerdictFindings is the shared fixture: one confirmed, one legacy
 // suspected-kept, one suspected-then-dismissed, and one legacy plain suspected.
 // Under the binary verdict model only the confirmed row is user-facing; the rest

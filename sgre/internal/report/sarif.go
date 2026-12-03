@@ -396,12 +396,18 @@ func writeSarifFromFindings(sarifPath, rootDir string, findings []*db.Finding, k
 		// displayType is the label used in the SARIF message prefix and rule
 		// name. When the finding's rule_id is NOT the type's canonical CWE (a
 		// subclass: world_writable_file → CWE-732 under path-traversal), the
-		// label must be the CWE, not the owning type name — writing
-		// "path-traversal in chmod_literal" for a CWE-732 permission-setting is
-		// the round3 P1-6 contradiction.
+		// label must be a readable name, not the raw CWE number — a bare
+		// "CWE-89" is meaningless to a human reader, while "sql-injection"
+		// names the defect. Writing "path-traversal in chmod_literal" for a
+		// CWE-732 permission-setting is the round3 P1-6 contradiction, so the
+		// subclass name comes from ReadableNameForCWE (the registry-derived
+		// kebab-ized category key), with a raw-CWE fallback for unknown ids.
 		displayType := vulnType
 		if canonical := planner.CWEForType(vulnType); canonical != "" && strings.ToUpper(canonical) != cwe {
 			displayType = cwe
+			if name := planner.ReadableNameForCWE(cwe); name != "" {
+				displayType = name
+			}
 		}
 		if !rulesSeen[cwe] {
 			rulesSeen[cwe] = true
