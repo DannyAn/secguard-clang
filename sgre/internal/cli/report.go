@@ -17,12 +17,6 @@ import (
 	"github.com/DannyAn/secguard-clang/internal/report"
 )
 
-// reviewContextLines is the ± window embedded as `context` in the
-// --list-auto-confirmed listing. It matches the candidate evidence window (±8):
-// big enough to show a guard/return that settles a machine finding, small enough
-// that a 50-entry page stays a cheap table review.
-const reviewContextLines = 8
-
 // autoConfirmBasis decodes the hint token sequence and the structured verdict
 // facts persisted in a finding's properties at auto-confirm time (see
 // buildAutoConfirmProperties in scan.go). Findings written before Evidence

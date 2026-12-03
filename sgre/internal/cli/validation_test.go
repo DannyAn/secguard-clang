@@ -473,3 +473,71 @@ func TestReportCmd_ValidationClosedLoop(t *testing.T) {
 		t.Errorf("result.sarif still contains the rejected FP — the fallback did not gate it out:\n%s", stdout)
 	}
 }
+
+// A huge function must NOT be dumped whole into the validation bundle: the
+// cheap-full-function budget (≤ report.MaxFunctionContextLines) falls back to
+// the ±CandidateContextLines local window, so a large finding stays bounded and
+// the validator reads the local context directly (speed) instead of a function
+// dump.
+func TestReportCmd_ListValidationLargeFunctionFallsBack(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	srcPath := filepath.Join(root, "big.c")
+	var b strings.Builder
+	b.WriteString("int big(void) {\n")
+	for i := 0; i < 80; i++ {
+		b.WriteString("    int v = 1;\n")
+	}
+	b.WriteString("    return *((int*)0);\n}\n") // finding at line 82 (inside a >60-line function)
+	if err := os.WriteFile(srcPath, []byte(b.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(root, "test.db")
+	const scanID = "sc_2026-01-01_000000_aaaaaa"
+
+	d, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	if _, err = s.InsertScanStat(ctx, &db.ScanStat{ScanID: scanID, VulnType: "null-deref", SeedCount: 1, FinalCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	fileID, err := s.InsertFile(ctx, &db.File{Path: srcPath, LOC: 83})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.InsertFunction(ctx, &db.Function{FileID: fileID, Name: "big", StartLine: 1, EndLine: 83}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.InsertFinding(ctx, &db.Finding{RuleID: "CWE-476", VulnType: "null-deref", Severity: "high", Status: db.StatusAutoConfirmed, FilePath: srcPath, LineNumber: 82, FunctionName: "big", ScanID: scanID, Variable: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	t.Chdir(root)
+
+	stdout, _, exitCode := captureOutput(func() int {
+		return runReportCmd(ctx, []string{"--db", dbPath, "--list-validation", "--scan-id", scanID})
+	})
+	if exitCode != 0 {
+		t.Fatalf("list-validation failed: %s", stdout)
+	}
+	var out struct {
+		Findings []struct {
+			Source string `json:"source"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("list-validation response is not JSON: %s", stdout)
+	}
+	if len(out.Findings) != 1 {
+		t.Fatalf("expected 1 finding, got %d (%s)", len(out.Findings), stdout)
+	}
+	// The bundle must fall back to the local window, NOT the whole 83-line function.
+	if strings.Contains(out.Findings[0].Source, "int big(void)") {
+		t.Errorf("large function was dumped whole into the bundle (should fall back to the local window):\n%s", out.Findings[0].Source)
+	}
+	if !strings.Contains(out.Findings[0].Source, "return *((int*)0)") {
+		t.Errorf("bundle must still carry the finding line:\n%s", out.Findings[0].Source)
+	}
+}

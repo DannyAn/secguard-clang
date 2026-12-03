@@ -16,8 +16,9 @@ import (
 //
 // It is a var so cli can expose it as `--context-lines`; 0 disables source
 // embedding entirely (for repositories where source must not be copied into
-// report artifacts).
-var ContextLines = 15
+// report artifacts). The default matches CandidateContextLines so the human
+// verdict window and the AI classifier's window agree (both ±20).
+var ContextLines = 20
 
 // CandidateContextLines is the local source window embedded on each side of a
 // candidate's reported line in its candidate evidence file (the AI classifier's
@@ -33,6 +34,14 @@ var ContextLines = 15
 // separate ContextLines (--context-lines). A token-constrained deployment can
 // dial this down without touching the pipeline.
 var CandidateContextLines = 20
+
+// MaxFunctionContextLines is the L2 "cheap full function" budget: a finding
+// whose enclosing function spans at most this many lines embeds the WHOLE
+// function (signature → finding) instead of the L1 local window. A larger
+// function falls back to the local window, so one finding never turns into a
+// function dump (issue #330 §3 L2). Shared by the candidate evidence files and
+// the independent validation bundle so both apply the same policy.
+const MaxFunctionContextLines = 60
 
 // maxContextLines caps the window so one finding cannot turn into a file dump.
 const maxContextLines = 200
@@ -301,6 +310,18 @@ func SourceWindowText(filePath string, line, ctx int, roots ...string) string {
 // per-finding source READ. Reuses the same file cache. Returns "" when the span
 // is empty or the file cannot be read.
 func SourceSpanText(filePath string, start, end, line int, roots ...string) string {
+	return readCodeSpan(filePath, start, end, line, roots...).render()
+}
+
+// SourceFunctionText renders the enclosing-function source span when the span
+// is cheap (≤ MaxFunctionContextLines lines); a larger span returns "" so the
+// caller falls back to a local window. It mirrors the candidate evidence files'
+// L2 "cheap full function" policy and never truncates a function only to
+// mislabel it complete.
+func SourceFunctionText(filePath string, start, end, line int, roots ...string) string {
+	if start <= 0 || end < start || line <= 0 || end-start+1 > MaxFunctionContextLines {
+		return ""
+	}
 	return readCodeSpan(filePath, start, end, line, roots...).render()
 }
 

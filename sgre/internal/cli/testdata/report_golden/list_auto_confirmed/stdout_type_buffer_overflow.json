@@ -2,7 +2,7 @@
   "count": 1,
   "findings": [
     {
-      "context": "```c\n   1 | #include \u003cstdlib.h\u003e\n   2 | \n   3 | int read_value(const char *p) {\n   4 |     return *p;\n   5 | }\n   6 | \n   7 | int use_buffer(int n) {\n   8 |     char buf[4];\n\u003e  9 |     buf[n] = 'x';\n  10 |     return buf[0];\n  11 | }\n  12 | \n  13 | int leak_fd(void) {\n  14 |     int fd = 3;\n  15 |     return fd;\n  16 | }\n  17 | \n```\n",
+      "context": "```c\n   1 | #include \u003cstdlib.h\u003e\n   2 | \n   3 | int read_value(const char *p) {\n   4 |     return *p;\n   5 | }\n   6 | \n   7 | int use_buffer(int n) {\n   8 |     char buf[4];\n\u003e  9 |     buf[n] = 'x';\n  10 |     return buf[0];\n  11 | }\n  12 | \n  13 | int leak_fd(void) {\n  14 |     int fd = 3;\n  15 |     return fd;\n  16 | }\n  17 | \n  18 | int unchecked(int *p) {\n  19 |     return p[0];\n  20 | }\n```\n",
       "facts": [
         {
           "detail": "write to buf with unchecked n",

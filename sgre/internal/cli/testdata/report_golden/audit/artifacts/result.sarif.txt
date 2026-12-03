@@ -48,9 +48,9 @@
                 },
                 "contextRegion": {
                   "startLine": 1,
-                  "endLine": 19,
+                  "endLine": 20,
                   "snippet": {
-                    "text": "#include \u003cstdlib.h\u003e\n\nint read_value(const char *p) {\n    return *p;\n}\n\nint use_buffer(int n) {\n    char buf[4];\n    buf[n] = 'x';\n    return buf[0];\n}\n\nint leak_fd(void) {\n    int fd = 3;\n    return fd;\n}\n\nint unchecked(int *p) {\n    return p[0];"
+                    "text": "#include \u003cstdlib.h\u003e\n\nint read_value(const char *p) {\n    return *p;\n}\n\nint use_buffer(int n) {\n    char buf[4];\n    buf[n] = 'x';\n    return buf[0];\n}\n\nint leak_fd(void) {\n    int fd = 3;\n    return fd;\n}\n\nint unchecked(int *p) {\n    return p[0];\n}"
                   }
                 }
               }
@@ -185,10 +185,10 @@
                   }
                 },
                 "contextRegion": {
-                  "startLine": 4,
+                  "startLine": 1,
                   "endLine": 20,
                   "snippet": {
-                    "text": "    return *p;\n}\n\nint use_buffer(int n) {\n    char buf[4];\n    buf[n] = 'x';\n    return buf[0];\n}\n\nint leak_fd(void) {\n    int fd = 3;\n    return fd;\n}\n\nint unchecked(int *p) {\n    return p[0];\n}"
+                    "text": "#include \u003cstdlib.h\u003e\n\nint read_value(const char *p) {\n    return *p;\n}\n\nint use_buffer(int n) {\n    char buf[4];\n    buf[n] = 'x';\n    return buf[0];\n}\n\nint leak_fd(void) {\n    int fd = 3;\n    return fd;\n}\n\nint unchecked(int *p) {\n    return p[0];\n}"
                   }
                 }
               }

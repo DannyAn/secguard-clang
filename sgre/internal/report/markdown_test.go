@@ -1078,6 +1078,33 @@ func TestSourceWindowText(t *testing.T) {
 	}
 }
 
+// TestSourceFunctionText pins the L2 "cheap full function" budget shared by the
+// candidate evidence files and the independent validation bundle: a function at
+// or under MaxFunctionContextLines embeds whole, a larger one returns "" so the
+// caller falls back to the local window instead of a function dump.
+func TestSourceFunctionText(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "f.c")
+	var b strings.Builder
+	b.WriteString("int f(int *p) {\n")
+	for i := 0; i < MaxFunctionContextLines-2; i++ {
+		b.WriteString("    (void)p;\n")
+	}
+	b.WriteString("    return *p;\n}\n")
+	if err := os.WriteFile(src, []byte(b.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exactly MaxFunctionContextLines lines (the loop + the 3 outer lines) embeds whole.
+	if got := SourceFunctionText(src, 1, MaxFunctionContextLines, MaxFunctionContextLines, dir); got == "" {
+		t.Errorf("a ≤%d-line function must embed whole, got empty", MaxFunctionContextLines)
+	}
+	// One line over the budget must NOT embed (fallback to the local window).
+	if got := SourceFunctionText(src, 1, MaxFunctionContextLines+1, MaxFunctionContextLines, dir); got != "" {
+		t.Errorf("a >%d-line function must return \"\", got:\n%s", MaxFunctionContextLines, got)
+	}
+}
+
 // A project macro referenced by a candidate must be embedded, so a macro
 // contract (GET_STR_LEN decides a truncation-return accumulator) never costs a
 // repo-wide grep.

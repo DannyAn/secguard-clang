@@ -25,7 +25,7 @@ Common Flags:
                        Only the database follows this flag: scan artifacts
                        (scans/) stay under the launching directory's .codeagent
                        tree; use --output-dir (scan) to place them explicitly
-  --context-lines <n>  Source lines embedded on each side of a finding (default 15, 0 disables)
+  --context-lines <n>  Source lines embedded on each side of a finding (default 20, 0 disables)
   --help, -h           Show this usage`
 
 func printIndexUsage() {
@@ -191,7 +191,7 @@ Flags:
   --output-dir <dir>       Output directory for audit artifacts
   --list-auto-confirmed    List machine (auto-confirmed) findings with no review verdict yet
                            (each entry carries reasoning, the one-line snippet, and a
-                           gutter-numbered ±8-line context window around the finding)
+                           gutter-numbered ±20-line context window around the finding)
   --type <kebab,...>       With --list-auto-confirmed: scope the list to these vuln types
   --limit <n>              With --list-auto-confirmed: cap the batch size (0 = no cap)
   --review                 Review a single finding by id
