@@ -622,6 +622,14 @@ func runPipeline(ctx context.Context, store db.Store, logger *log.Logger, absPat
 	timings.PlanMs = time.Since(planStart).Milliseconds()
 	logPhaseResources(logger, "plan", p, sharedCFGCache)
 
+	// Cross-type dedup (issue #352): a fixed-size array element written out of
+	// bounds (CWE-787) and the read-back of the just-written slot (CWE-125)
+	// share one missing bounds check, so they must surface as ONE finding, not
+	// two. This folds the read into the write across the buffer-overflow /
+	// out-of-bounds plan results; the read's line stays in the surviving
+	// candidate's metadata.
+	planner.DeduplicateCrossType(plans)
+
 	return &pipelineOutcome{
 		Index:            indexResult,
 		Plans:            plans,
