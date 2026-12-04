@@ -40,6 +40,17 @@ type EvidenceItem struct {
 	// per-category CWE via CWEForCategory(vulnType, category) when a single
 	// vuln_type covers multiple CWEs.
 	Category string `json:"category,omitempty"`
+	// Array/Index/IndexSource/CapacitySymbol/Size carry the buffer-overflow /
+	// out-of-bounds resolved access facts (the buffer, its index expression, the
+	// struct field the index came from, the capacity macro spelling, and the
+	// resolved element count). The cross-type dedup keys on them so a
+	// write-flavored CWE-787 access and a read-flavored CWE-125 access of the
+	// SAME element collapse into one finding without re-parsing evidence text.
+	Array          string `json:"array,omitempty"`
+	Index          string `json:"index,omitempty"`
+	IndexSource    string `json:"index_source,omitempty"`
+	CapacitySymbol string `json:"capacity_symbol,omitempty"`
+	Size           int    `json:"size,omitempty"`
 	// BaseKind is the stack-address-escape local's declared-type shape
 	// ("pointer" / "array" / "struct" / "union" / "scalar" /
 	// "typedef_pointer" / "opaque"): whether `&q->f` addresses this frame or
@@ -1067,10 +1078,16 @@ func newEvidenceItem(c Candidate, spec *VulnTypeSpec, fileName string) EvidenceI
 		SourceLine: c.SourceLine,
 		Category:   c.Category,
 		BaseKind:   c.BaseKind,
-		Hint:       hint,
-		HintTokens: hintTokens,
-		Evidence:   spec.BuildEvidence(c),
-		Signature:  c.FunctionSignature,
+
+		Array:          c.Array,
+		Index:          c.Index,
+		IndexSource:    c.IndexSource,
+		CapacitySymbol: c.CapacitySymbol,
+		Size:           c.Size,
+		Hint:           hint,
+		HintTokens:     hintTokens,
+		Evidence:       spec.BuildEvidence(c),
+		Signature:      c.FunctionSignature,
 
 		NullOriginTier:    c.NullOriginTier,
 		LeakChain:         c.LeakChain,
