@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/DannyAn/secguard-clang/internal/db"
 	"github.com/DannyAn/secguard-clang/internal/planner"
@@ -97,9 +98,11 @@ type sarifArtifactLocation struct {
 }
 
 type sarifRegion struct {
-	StartLine int                   `json:"startLine"`
-	EndLine   int                   `json:"endLine,omitempty"`
-	Snippet   *sarifArtifactContent `json:"snippet,omitempty"`
+	StartLine   int                   `json:"startLine"`
+	StartColumn int                   `json:"startColumn,omitempty"`
+	EndLine     int                   `json:"endLine,omitempty"`
+	EndColumn   int                   `json:"endColumn,omitempty"`
+	Snippet     *sarifArtifactContent `json:"snippet,omitempty"`
 }
 
 type sarifArtifactContent struct {
@@ -197,6 +200,35 @@ func verdictMessageText(displayType, function, variable, summary string) string 
 		return fmt.Sprintf("%s in %s", displayType, function)
 	}
 	return displayType
+}
+
+// findingRegion builds the SARIF region for one finding's sink line. The
+// pipeline keys every finding by a single line number, so the region is the
+// precise single-line location: startLine == endLine, startColumn == 1,
+// endColumn == (character count of the line) + 1. SARIF columns are 1-based
+// CHARACTER counts and endColumn is exclusive (the character immediately after
+// the last one), so UTF-8 byte offsets are never leaked into a column. The
+// snippet is the exact, untrimmed line so indentation and content are preserved.
+// When the source cannot be read the region degrades to startLine/endLine only —
+// a missing snippet must never fail the report.
+func findingRegion(filePath string, line int, sourceRoot string) sarifRegion {
+	region := sarifRegion{StartLine: line}
+	if line <= 0 {
+		return region
+	}
+	region.EndLine = line
+	text := sourceLineTextRaw(filePath, line, sourceRoot)
+	if text == "" {
+		// Unreadable source (or a genuinely blank line): the finding still sits
+		// on this line, but without text we cannot compute a meaningful
+		// endColumn, so the columns and snippet stay omitted.
+		return region
+	}
+	text = truncateSnippetLine(text)
+	region.StartColumn = 1
+	region.EndColumn = utf8.RuneCountInString(text) + 1
+	region.Snippet = &sarifArtifactContent{Text: text}
+	return region
 }
 
 // writeCandidatesSarif emits the candidate-stage machine-readable report.
@@ -437,15 +469,14 @@ func writeSarifFromFindings(sarifPath, rootDir string, findings []*db.Finding, k
 
 		// Embed the source region so the SARIF result is self-contained: a
 		// viewer (or a reviewer reading raw JSON) sees the code, not just a
-		// line number pointing into a tree they may not have.
+		// line number pointing into a tree they may not have. The region is the
+		// precise single-line sink location; contextRegion carries the local
+		// source window around it (SARIF 3.28.3.4).
 		physical := sarifPhysicalLocation{
 			ArtifactLocation: sarifArtifactLocation{URI: uri},
-			Region:           sarifRegion{StartLine: f.LineNumber},
+			Region:           findingRegion(f.FilePath, f.LineNumber, sourceRoot),
 		}
 		if ctx := readCodeContext(f.FilePath, f.LineNumber, ContextLines, sourceRoot); ctx != nil {
-			if snippet := ctx.lineText(); snippet != "" {
-				physical.Region.Snippet = &sarifArtifactContent{Text: snippet}
-			}
 			physical.ContextRegion = &sarifRegion{
 				StartLine: ctx.StartLine,
 				EndLine:   ctx.EndLine,

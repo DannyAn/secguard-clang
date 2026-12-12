@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // ContextLines is how many source lines are rendered on each side of a
@@ -49,6 +50,17 @@ const maxContextLines = 200
 // maxSnippetLineLen truncates pathological lines (minified or generated code)
 // so a single line cannot blow up the report.
 const maxSnippetLineLen = 400
+
+// truncateSnippetLine bounds a single source line to maxSnippetLineLen runes,
+// cutting on a rune boundary so a multi-byte UTF-8 character (a Chinese comment,
+// a non-ASCII identifier) is never split in half. The "…" suffix marks the
+// elision. Lines at or under the cap are returned unchanged.
+func truncateSnippetLine(s string) string {
+	if utf8.RuneCountInString(s) <= maxSnippetLineLen {
+		return s
+	}
+	return string([]rune(s)[:maxSnippetLineLen]) + " …"
+}
 
 // codeContext is a resolved source region around a finding.
 type codeContext struct {
@@ -202,10 +214,7 @@ func readCodeContext(filePath string, line, ctx int, roots ...string) *codeConte
 	}
 	region := make([]string, 0, end-start+1)
 	for _, l := range all[start-1 : end] {
-		if len(l) > maxSnippetLineLen {
-			l = l[:maxSnippetLineLen] + " …"
-		}
-		region = append(region, l)
+		region = append(region, truncateSnippetLine(l))
 	}
 	return &codeContext{Path: path, StartLine: start, EndLine: end, Line: line, Lines: region}
 }
@@ -231,10 +240,7 @@ func readCodeSpan(filePath string, start, end, line int, roots ...string) *codeC
 	}
 	region := make([]string, 0, end-start+1)
 	for _, l := range all[start-1 : end] {
-		if len(l) > maxSnippetLineLen {
-			l = l[:maxSnippetLineLen] + " …"
-		}
-		region = append(region, l)
+		region = append(region, truncateSnippetLine(l))
 	}
 	return &codeContext{Path: path, StartLine: start, EndLine: end, Line: line, Lines: region}
 }
@@ -347,16 +353,24 @@ func sourceLineText(filePath string, line int, roots ...string) string {
 	return strings.TrimSpace(lines[line-1])
 }
 
-// lineText returns just the finding line, for the SARIF region snippet.
-func (c *codeContext) lineText() string {
-	if c == nil {
+// sourceLineTextRaw returns the exact, untrimmed text of one source line from
+// the process-wide file cache, preserving leading indentation and character
+// content. It is the SARIF region snippet source: a region that covers the
+// whole line must render the line exactly as written, not trimmed. Returns ""
+// when the file cannot be located/read or the line is out of range.
+func sourceLineTextRaw(filePath string, line int, roots ...string) string {
+	if line <= 0 {
 		return ""
 	}
-	idx := c.Line - c.StartLine
-	if idx < 0 || idx >= len(c.Lines) {
+	path := resolveSourcePath(filePath, roots...)
+	if path == "" {
 		return ""
 	}
-	return strings.TrimSpace(c.Lines[idx])
+	lines := globalSourceLineCache.fileLines(path)
+	if lines == nil || line > len(lines) {
+		return ""
+	}
+	return lines[line-1]
 }
 
 // projectRootFromScanDir maps <root>/.codeagent/<product>/scans/<scan-id> back
