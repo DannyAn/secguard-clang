@@ -42,8 +42,11 @@
                 },
                 "region": {
                   "startLine": 4,
+                  "startColumn": 1,
+                  "endLine": 4,
+                  "endColumn": 15,
                   "snippet": {
-                    "text": "return *p;"
+                    "text": "    return *p;"
                   }
                 },
                 "contextRegion": {
@@ -89,8 +92,11 @@
                 },
                 "region": {
                   "startLine": 9,
+                  "startColumn": 1,
+                  "endLine": 9,
+                  "endColumn": 18,
                   "snippet": {
-                    "text": "buf[n] = 'x';"
+                    "text": "    buf[n] = 'x';"
                   }
                 },
                 "contextRegion": {
@@ -134,8 +140,11 @@
                 },
                 "region": {
                   "startLine": 4,
+                  "startColumn": 1,
+                  "endLine": 4,
+                  "endColumn": 22,
                   "snippet": {
-                    "text": "strcpy(dst, src);"
+                    "text": "    strcpy(dst, src);"
                   }
                 },
                 "contextRegion": {
@@ -180,8 +189,11 @@
                 },
                 "region": {
                   "startLine": 19,
+                  "startColumn": 1,
+                  "endLine": 19,
+                  "endColumn": 17,
                   "snippet": {
-                    "text": "return p[0];"
+                    "text": "    return p[0];"
                   }
                 },
                 "contextRegion": {
