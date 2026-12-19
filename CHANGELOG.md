@@ -4,6 +4,49 @@
 
 ## [未发布]
 
+## [0.13.0] - 2026-12-19
+
+本版本起开源版本独立演进：累积约一个月的缺陷检测能力、报告精度与工程质量改进，支持漏洞类型由 29 → 32。
+
+### 新增 3 个漏洞类型（29 → 32）
+
+- **`loop-bound`（CWE-606/834）**：循环上界与迭代分析——提取 `for`/`while`/`do` 的归纳变量及其条件上界，仅报告两种高信号形态：`unchecked_input_bound`（上界为参数或 `recv`/`read`/`fread`/`getenv` 等外部输入且无上限守卫）与 `bound_mul`（上界为 `var * var` 的溢出易感迭代计数）；常量界、递减、遍历与 `while(1)` 常驻循环不报告，全部 `suspected`（#338）。
+- **`loop-termination`（CWE-835）**：循环终止性与推进分析——三种保守形态：`no_progress`（退出条件变量在循环体/更新中从未被赋值）、`zero_step`（每次写入可证为空操作，如 `i += 0`）、`continue_bypass`（`continue` 先于所有推进写入）；只追踪函数局部、`while(1)`/`for(;;)` 跳过、`break`/`return`/`goto` 抑制，全部 `suspected`（#340 / #341）。
+- **`blocking-while-locked`（CWE-662）**：持锁期间的阻塞调用检测——复用 race/deadlock 锁表加每互斥锁的 must-hold CFG 分析，仅在至少一把锁在所有路径上确定持有时报告；建模 `trylock` 成败分支、排除 `cond_wait`，显式非阻塞形态（`MSG_DONTWAIT`、零超时）跳过，全部 `suspected`（#343）。
+- **`switch-fallthrough` 扩展 CWE-478**：从「仅枚举覆盖缺口」扩展为「未处理值造成实际状态缺陷」——识别缺少有效 default 时遗漏值是否导致状态变量保持旧值、循环无法推进、解析/结果变量未更新（`unhandled@loop_progress`/`unhandled_state`）；有效 default 抑制、sentinel 枚举不计入覆盖要求，全部 `suspected`（#339）。
+
+### 报告：独立复核兜底 + 定位/上下文精度
+
+- 新增独立 LLM 复核阶段（AI 研判兜底）：`report --list-validation` / `--validate-json` 与 `report --audit --output-mode strict|balanced|legacy`，对每条 confirmed finding（机器 auto-confirmed 与 AI 研判确认）重读真实源码做终审，`strict`/`balanced` 仅导出复核确认的发现，`validation_status`/`validation_reasoning` 列随库迁移（#347 / #348 / #349）。
+- 分层候选 Code Context：可配置 ±20 行 L1 + 全函数 L2，候选文件按需嵌入局部上下文（#331）；新增 context-assembly 遥测（#332）。
+- `result.sarif` 每条 finding 的 `region` 输出 `startColumn`/`endColumn`（SARIF 2.1.0 标准字段，1-based 字符计数，多字节 UTF-8 不被切开；超长行按 400 rune 边界截断，源码不可读时降级为仅行号），`contextRegion` 保持不变（#355）。
+- 子 CWE 在 `result.sarif` 中显示可读 kebab 名（#350）。
+- 同一元素上的 OOB 写（CWE-787）与读（CWE-125）去重为一条 finding（#353）。
+- `metrics` 增加端到端计时并按用户价值排序字段（#342）。
+
+### 误报削减
+
+- issue #289 误报消除卡 T1/T4/T5/T6（#290）：T1 从被调函数体内证据推断所有权转移（按名字匹配不到的分派调用不再误报泄漏）；T4 `crypto-misuse` 接受算法清单 `[crypto_misuse.accepted_algorithms]`；T5 `format-string` `internal_runtime` 普查分类；T6 锁返回值空守卫回归。
+- 结构体字段的分配/释放按 `base+field` 键配对（issue #288），消除字段级内存泄漏误报（#291）。
+- 泄漏裁决诚实化 + `transfer-unknown` 浮出：无法确定所有权转移时显式标注而非静默判定（issue #328）（#329）。
+- 释放助手摘要释放任意参数而非仅首参（#304）；启发式释放器首参默认按 release-model 处理（#307）。
+- 配置：建议发现与用户配置合并而非遮蔽（#305）；解析缓存上限改从解析器 AST 缓存推导（issue #301）（#306）。
+- 跨文件 `GlobalArray` 名字遮蔽（局部堆指针不再捡起他文件 file-scope 数组容量）+ 启发式多参包装分配器首参伪容量（fail-closed）双修复（issue #345）（#351）。
+
+### 部署 / 扩展
+
+- 插件直接运行内置 `secguard` 二进制而非探测 PATH（#297）。
+- 加固 Step 5.5 review-JSON 写入 + F3a 通知纪律与 F13 无试探性 claim（issue #296）（#298）。
+- 停止把 `secguard` 部署到 `~/.local/bin`，改为构建进仓库 `bin/`（issue #294）（#299）。
+
+### 工程质量（phase-2 工程整改）
+
+- 生产代码 errcheck 清零、`golangci-lint` 未设上限告警清零、遍历错误透传；解析文件遍历在 evidence/graph 间共享；chunked `List*ByIDs` 查询与 `queryList` 模板统一；dataflow/range/scope plumbing 去重。
+- `runReportCmd` 按模式拆分、uninit 检测器超大函数拆为 collect/compute/emit、声明式 filter-chain 迁移完成。
+- 测试加固：golden 基线、perf 基准、CWE parity 测试、宏/符号/repofacts/evidence 覆盖率提升。
+
+验证：`go build -buildvcs=false ./...`、`go test -buildvcs=false ./...`、`go test -buildvcs=false -tags nosqlite ./internal/log/ ./internal/planner/ ./internal/db/` 全通过。
+
 ## [0.12.9] - 2026-11-16
 
 ### Issue #278 / #279 / #280 — SARIF fix_strategy 文本与 scan_id 校验
