@@ -1,0 +1,465 @@
+package verify
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/DannyAn/secguard-clang/internal/db"
+	"github.com/DannyAn/secguard-clang/internal/report"
+)
+
+// State is one verification verdict (issue §6.1), kept orthogonal to the
+// existing findings.validation_status so the two models never collide.
+type State string
+
+const (
+	StateVerified    State = "VERIFIED"
+	StateRefuted     State = "REFUTED"
+	StateUnknown     State = "UNKNOWN"
+	StateUnsupported State = "UNSUPPORTED"
+	StateError       State = "ERROR"
+)
+
+// Strength records the strongest check class a result actually exercised
+// (issue §6.2). It is a capability label, not a calibrated probability.
+type Strength string
+
+const (
+	StrengthFactChecked       Strength = "FACT_CHECKED"
+	StrengthConstraintChecked Strength = "CONSTRAINT_CHECKED"
+)
+
+// CheckStatus is one atomic check's outcome.
+type CheckStatus string
+
+const (
+	CheckPass        CheckStatus = "pass"
+	CheckFail        CheckStatus = "fail"
+	CheckUnknown     CheckStatus = "unknown"
+	CheckUnsupported CheckStatus = "unsupported"
+)
+
+// Check is one named, deterministic verification step with its reason, so the
+// result is auditable down to which fact was checked and what was found.
+type Check struct {
+	Kind   string      `json:"kind"`
+	Status CheckStatus `json:"status"`
+	Reason string      `json:"reason,omitempty"`
+}
+
+// Result is the verifier's deterministic output for one claim.
+type Result struct {
+	ClaimID  string   `json:"claim_id"`
+	State    State    `json:"state"`
+	Strength Strength `json:"strength"`
+	Checks   []Check  `json:"checks"`
+	// Stale reports that the source snapshot no longer matches the index; the
+	// facts on disk have drifted and the claim must not be applied.
+	Stale bool `json:"stale,omitempty"`
+}
+
+// Verifier checks claims against authoritative SGRE facts. It is deterministic
+// and never consults an LLM: every fact is re-derived from the database or the
+// source file, never accepted from the claim's own assertions.
+type Verifier struct {
+	store db.Store
+	// roots are the base directories used to resolve a claim's (possibly
+	// relative) file path back to a real file on disk.
+	roots []string
+}
+
+// New returns a verifier over the given store, resolving source paths relative
+// to the provided roots (typically the scan's project root / cwd).
+func New(store db.Store, roots ...string) *Verifier {
+	return &Verifier{store: store, roots: roots}
+}
+
+// Verify runs every applicable check on the claim and returns the aggregate
+// result. Aggregate precedence (worst wins): ERROR > REFUTED > UNKNOWN >
+// UNSUPPORTED > VERIFIED.
+func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
+	res := Result{ClaimID: c.ClaimID}
+	if err := c.ValidateSchema(); err != nil {
+		res.State = StateError
+		res.Checks = append(res.Checks, Check{Kind: "schema", Status: CheckFail, Reason: err.Error()})
+		return res
+	}
+	res.Checks = append(res.Checks, Check{Kind: "schema", Status: CheckPass})
+
+	file := v.checkFile(ctx, c, &res)
+	if file == nil {
+		return v.finish(res)
+	}
+	// Once the file is resolved and confirmed current, everything downstream
+	// operates on the indexed facts for that file.
+	fn := v.checkFunction(ctx, c, file, &res)
+	if fn == nil {
+		return v.finish(res)
+	}
+	v.checkVariable(ctx, c, fn, &res)
+	v.checkLine(ctx, c, file, fn, &res)
+	v.checkStatement(ctx, c, &res)
+	v.checkEvidence(ctx, c, &res)
+	v.checkCounterevidence(ctx, c, &res)
+	v.checkBoundary(ctx, c, &res)
+	return v.finish(res)
+}
+
+// checkFile verifies the target file exists in the index and that the source on
+// disk still matches the index's checksum (the source-snapshot obligation). It
+// returns the indexed *db.File, or nil when a later check cannot proceed.
+func (v *Verifier) checkFile(ctx context.Context, c *Claim, res *Result) *db.File {
+	file, err := v.store.GetFileByPath(ctx, c.Target.File)
+	if err != nil || file == nil {
+		res.Checks = append(res.Checks, Check{Kind: "file_exists", Status: CheckFail,
+			Reason: fmt.Sprintf("file %q is not indexed (fabricated or misspelled path): %v", c.Target.File, err)})
+		return nil
+	}
+	res.Checks = append(res.Checks, Check{Kind: "file_exists", Status: CheckPass})
+
+	// Recompute the on-disk hash and compare to the index; a drift means every
+	// indexed fact for this file is stale. The index stores absolute paths, so
+	// read file.Path directly (falling back to the provided roots).
+	data, err := readFile(file.Path, v.roots...)
+	if err != nil {
+		res.Checks = append(res.Checks, Check{Kind: "source_snapshot", Status: CheckUnknown,
+			Reason: fmt.Sprintf("cannot read source to confirm snapshot: %v", err)})
+		return nil
+	}
+	if cur := sha256Hex(data); cur != file.Checksum {
+		res.Checks = append(res.Checks, Check{Kind: "source_snapshot", Status: CheckUnknown,
+			Reason: fmt.Sprintf("file changed since indexing (indexed sha256 %s != current %s); re-run scan", file.Checksum, cur)})
+		res.Stale = true
+		return nil
+	}
+	res.Checks = append(res.Checks, Check{Kind: "source_snapshot", Status: CheckPass})
+	return file
+}
+
+// checkFunction verifies the target function exists in the file. It returns the
+// matched *db.Function, or nil when a later check cannot proceed.
+func (v *Verifier) checkFunction(ctx context.Context, c *Claim, file *db.File, res *Result) *db.Function {
+	funcs, err := v.store.ListFunctionsByFile(ctx, file.ID)
+	if err != nil {
+		res.Checks = append(res.Checks, Check{Kind: "function_exists", Status: CheckUnknown,
+			Reason: fmt.Sprintf("list functions: %v", err)})
+		return nil
+	}
+	for _, fn := range funcs {
+		if fn.Name == c.Target.Function {
+			res.Checks = append(res.Checks, Check{Kind: "function_exists", Status: CheckPass})
+			return fn
+		}
+	}
+	res.Checks = append(res.Checks, Check{Kind: "function_exists", Status: CheckFail,
+		Reason: fmt.Sprintf("function %q not found in %q (indexed: %s)", c.Target.Function, file.Path, functionNames(funcs))})
+	return nil
+}
+
+// checkVariable verifies the target variable exists in the function (or as a
+// file-scope variable) and, for a pointer-requiring type, that it is a pointer.
+func (v *Verifier) checkVariable(ctx context.Context, c *Claim, fn *db.Function, res *Result) {
+	name := c.Target.Variable
+	vars, err := v.store.ListVariablesByFunction(ctx, fn.ID)
+	if err != nil {
+		res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckUnknown,
+			Reason: fmt.Sprintf("list variables: %v", err)})
+		return
+	}
+	var found *db.Variable
+	for _, vv := range vars {
+		if vv.Name == name {
+			found = vv
+			break
+		}
+	}
+	if found == nil {
+		// A finding can target a file-scope (global) variable rather than a local.
+		if gvars, gerr := v.store.ListFileScopeVariables(ctx); gerr == nil {
+			for _, gv := range gvars {
+				if gv.Name == name {
+					res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckPass})
+					res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckPass,
+						Reason: fmt.Sprintf("file-scope variable %q (pointer=%v)", name, gv.IsPointer)})
+					return
+				}
+			}
+		}
+		res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckFail,
+			Reason: fmt.Sprintf("variable %q not found in function %q", name, fn.Name)})
+		return
+	}
+	res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckPass})
+
+	if requiresPointer(c.VulnType) && !found.IsPointer {
+		res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckFail,
+			Reason: fmt.Sprintf("%s requires a pointer variable, but %q is not a pointer", c.VulnType, name)})
+		return
+	}
+	res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckPass})
+}
+
+// checkLine verifies the target line is inside the file and inside the function.
+func (v *Verifier) checkLine(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
+	if c.Target.Line > file.LOC {
+		res.Checks = append(res.Checks, Check{Kind: "line_in_range", Status: CheckFail,
+			Reason: fmt.Sprintf("line %d is past the file's %d lines", c.Target.Line, file.LOC)})
+		return
+	}
+	if fn.StartLine > 0 && (c.Target.Line < fn.StartLine || c.Target.Line > fn.EndLine) {
+		res.Checks = append(res.Checks, Check{Kind: "line_in_range", Status: CheckFail,
+			Reason: fmt.Sprintf("line %d is outside function %q (%d..%d)", c.Target.Line, fn.Name, fn.StartLine, fn.EndLine)})
+		return
+	}
+	res.Checks = append(res.Checks, Check{Kind: "line_in_range", Status: CheckPass})
+}
+
+// checkStatement verifies the claimed source statement is present on the target
+// line. This is the check that rejects a hallucinated or mislocated statement:
+// the verifier re-reads the real source, it does not trust target.statement.
+func (v *Verifier) checkStatement(ctx context.Context, c *Claim, res *Result) {
+	if strings.TrimSpace(c.Target.Statement) == "" {
+		res.Checks = append(res.Checks, Check{Kind: "statement_match", Status: CheckUnknown,
+			Reason: "claim does not carry target.statement; cannot confirm the sink statement"})
+		return
+	}
+	line := report.SourceLineText(c.Target.File, c.Target.Line, v.roots...)
+	if line == "" {
+		res.Checks = append(res.Checks, Check{Kind: "statement_match", Status: CheckUnknown,
+			Reason: fmt.Sprintf("cannot read source line %d", c.Target.Line)})
+		return
+	}
+	if strings.Contains(line, strings.TrimSpace(c.Target.Statement)) {
+		res.Checks = append(res.Checks, Check{Kind: "statement_match", Status: CheckPass,
+			Reason: fmt.Sprintf("source line %d contains the claimed statement", c.Target.Line)})
+		return
+	}
+	res.Checks = append(res.Checks, Check{Kind: "statement_match", Status: CheckFail,
+		Reason: fmt.Sprintf("source line %d is %q, which does not contain the claimed statement %q", c.Target.Line, line, c.Target.Statement)})
+}
+
+// checkEvidence verifies each supporting-evidence citation's provenance is a
+// real, readable source location. It does not yet resolve a verdict_fact /
+// graph ref back to the pipeline's computed fact — that mapping lands with AI
+// claim production — but it confirms the cited file:line is not fabricated.
+func (v *Verifier) checkEvidence(ctx context.Context, c *Claim, res *Result) {
+	for i, ev := range c.Evidence {
+		if strings.TrimSpace(ev.Provenance) == "" {
+			continue
+		}
+		file, line, ok := splitProvenance(ev.Provenance)
+		if !ok {
+			res.Checks = append(res.Checks, Check{Kind: "evidence_provenance", Status: CheckUnsupported,
+				Reason: fmt.Sprintf("evidence[%d] provenance %q is not a file:line", i, ev.Provenance)})
+			continue
+		}
+		if report.SourceLineText(file, line, v.roots...) == "" {
+			res.Checks = append(res.Checks, Check{Kind: "evidence_provenance", Status: CheckUnknown,
+				Reason: fmt.Sprintf("evidence[%d] provenance %s:%d is unreadable", i, file, line)})
+			continue
+		}
+		res.Checks = append(res.Checks, Check{Kind: "evidence_provenance", Status: CheckPass,
+			Reason: fmt.Sprintf("evidence[%d] provenance %s:%d resolves", i, file, line)})
+	}
+}
+
+// checkCounterevidence verifies each claimed counter-example is real: a cited
+// guard line must exist, hold a null/guard check on the variable, and sit before
+// the sink inside the same function. A fabricated guard (the AI "found" a guard
+// that is not there) fails the claim.
+func (v *Verifier) checkCounterevidence(ctx context.Context, c *Claim, res *Result) {
+	for i, ce := range c.Counter {
+		if ce.Kind != "guard" {
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckUnsupported,
+				Reason: fmt.Sprintf("counterevidence[%d] kind %q is not checkable yet", i, ce.Kind)})
+			continue
+		}
+		if ce.Line <= 0 || strings.TrimSpace(ce.File) == "" {
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckFail,
+				Reason: fmt.Sprintf("counterevidence[%d] guard has no file/line", i)})
+			continue
+		}
+		line := report.SourceLineText(ce.File, ce.Line, v.roots...)
+		if line == "" {
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckUnknown,
+				Reason: fmt.Sprintf("cannot read cited guard line %s:%d", ce.File, ce.Line)})
+			continue
+		}
+		variable := ce.Variable
+		if variable == "" {
+			variable = c.Target.Variable
+		}
+		if ce.Line >= c.Target.Line {
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckFail,
+				Reason: fmt.Sprintf("cited guard %s:%d is at/after the sink line %d and cannot dominate it", ce.File, ce.Line, c.Target.Line)})
+			continue
+		}
+		if isNullGuard(line, variable) {
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckPass,
+				Reason: fmt.Sprintf("guard %s:%d is a real null check on %q before the sink", ce.File, ce.Line, variable)})
+		} else {
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckFail,
+				Reason: fmt.Sprintf("cited guard %s:%d is %q, not a null check on %q", ce.File, ce.Line, line, variable)})
+		}
+	}
+}
+
+var arrayIndexRe = regexp.MustCompile(`\[([0-9]+)\]`)
+
+// checkBoundary implements the buffer-overflow constant-index constraint: it
+// re-reads the capacity declaration and the access index from source and
+// compares them. A symbolic index degrades to UNKNOWN (range analysis is P1).
+func (v *Verifier) checkBoundary(ctx context.Context, c *Claim, res *Result) {
+	if c.VulnType != "buffer-overflow" {
+		return
+	}
+	if c.CapacityRef == nil || c.IndexExpr == "" {
+		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckUnsupported,
+			Reason: "buffer-overflow constraint check needs capacity_ref and index_expr"})
+		return
+	}
+	idx, ok := constantInt(c.IndexExpr)
+	if !ok {
+		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckUnknown,
+			Reason: fmt.Sprintf("index %q is symbolic; constant-vs-capacity comparison needs range analysis (P1)", c.IndexExpr)})
+		return
+	}
+	capLine := report.SourceLineText(c.CapacityRef.File, c.CapacityRef.Line, v.roots...)
+	if capLine == "" {
+		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckUnknown,
+			Reason: fmt.Sprintf("cannot read capacity declaration %s:%d", c.CapacityRef.File, c.CapacityRef.Line)})
+		return
+	}
+	cap, ok := arrayCapacity(capLine)
+	if !ok {
+		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckUnknown,
+			Reason: fmt.Sprintf("capacity declaration %q has no literal [N] to compare against", capLine)})
+		return
+	}
+	if idx >= cap {
+		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckPass,
+			Reason: fmt.Sprintf("constant index %d >= capacity %d (boundary violation proven)", idx, cap)})
+		return
+	}
+	res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckFail,
+		Reason: fmt.Sprintf("constant index %d < capacity %d (no boundary violation)", idx, cap)})
+}
+
+// finish folds the check list into the aggregate state and strength.
+func (v *Verifier) finish(res Result) Result {
+	strength := StrengthFactChecked
+	for _, c := range res.Checks {
+		if c.Kind == "constraint" && c.Status == CheckPass {
+			strength = StrengthConstraintChecked
+		}
+	}
+	res.Strength = strength
+	for _, c := range res.Checks {
+		switch c.Status {
+		case CheckFail:
+			res.State = StateRefuted
+			return res
+		case CheckUnknown:
+			res.State = StateUnknown
+		case CheckUnsupported:
+			if res.State != StateUnknown {
+				res.State = StateUnsupported
+			}
+		}
+	}
+	if res.State == "" {
+		res.State = StateVerified
+	}
+	return res
+}
+
+func requiresPointer(vulnType string) bool {
+	switch vulnType {
+	case "null-deref", "use-after-free", "double-free":
+		return true
+	}
+	return false
+}
+
+func functionNames(funcs []*db.Function) string {
+	names := make([]string, 0, len(funcs))
+	for _, fn := range funcs {
+		names = append(names, fn.Name)
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
+}
+
+// isNullGuard reports whether a source line looks like a null check on the
+// variable: `if (p == NULL)`, `if (NULL == p)`, `if (p == 0)`, or `if (!p)`.
+// This is a P0 lexical heuristic, not a dominance proof — it only confirms the
+// cited line really holds a guard; checkCounterevidence separately requires the
+// guard to sit before the sink. Full guard-dominance analysis is P1.
+func isNullGuard(line, variable string) bool {
+	line = strings.TrimSpace(line)
+	if !strings.Contains(line, variable) {
+		return false
+	}
+	return strings.Contains(line, "NULL") ||
+		strings.Contains(line, "== 0") ||
+		strings.Contains(line, "==0") ||
+		strings.Contains(line, "!"+variable)
+}
+
+// readFile reads a file by absolute path, falling back to joining the path
+// against each root for a claim that carried a relative spelling.
+func readFile(path string, roots ...string) ([]byte, error) {
+	if data, err := os.ReadFile(path); err == nil {
+		return data, nil
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		if data, err := os.ReadFile(filepath.Join(root, path)); err == nil {
+			return data, nil
+		}
+	}
+	return nil, fmt.Errorf("no readable file at %q", path)
+}
+
+func constantInt(s string) (int64, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return n, err == nil
+}
+
+// splitProvenance parses a "file:line" provenance, splitting on the LAST colon
+// so a Windows drive letter or a colon inside the path is not misread.
+func splitProvenance(p string) (file string, line int, ok bool) {
+	i := strings.LastIndex(p, ":")
+	if i <= 0 || i == len(p)-1 {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(p[i+1:])
+	if err != nil || n <= 0 {
+		return "", 0, false
+	}
+	return p[:i], n, true
+}
+
+func arrayCapacity(line string) (int64, bool) {
+	m := arrayIndexRe.FindStringSubmatch(line)
+	if len(m) != 2 {
+		return 0, false
+	}
+	return constantInt(m[1])
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}

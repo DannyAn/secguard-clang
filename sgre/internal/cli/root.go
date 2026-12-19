@@ -139,12 +139,14 @@ func Execute(ctx context.Context, args []string) int {
 		return runDbCmd(ctx, args[1:])
 	case "def", "symbol":
 		return runDefCmd(ctx, args[1:])
+	case "verify":
+		return runVerifyCmd(ctx, args[1:])
 	case "schema":
 		return runSchemaCmd(args[1:])
 	case "config":
 		return runConfigCmd(args[1:])
 	default:
-		WriteErrorJSON(fmt.Sprintf("unknown command %q; available: index, scan, diff, pr, mr, status, metrics, query, types, plan, report, finalize, classify, db, def, schema, config", args[0]))
+		WriteErrorJSON(fmt.Sprintf("unknown command %q; available: index, scan, diff, pr, mr, status, metrics, query, types, plan, report, finalize, classify, db, def, verify, schema, config", args[0]))
 		return 1
 	}
 }
@@ -171,6 +173,8 @@ Usage:
   secguard classify <path> Classify candidates deterministically (--mode executor|agent, --dry-run, --batch-size N)
   secguard db <sql>        Execute SQL query on sgre.db, return JSON
   secguard def <symbol>    Resolve a function/macro/type definition from the index
+  secguard verify [--claim <file>]  Verify structured Claims against SGRE facts
+                            (Independent Verification Kernel, Shadow Mode)
   secguard schema [table]  Show DB schema for agent-queryable tables
   secguard config          Show the effective secguard.toml configuration
 
