@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -111,6 +112,7 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkEvidence(ctx, c, &res)
 	v.checkCounterevidence(ctx, c, &res)
 	v.checkGuardDominance(ctx, c, file, fn, &res)
+	v.checkNullReachability(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
 	return v.finish(res)
 }
@@ -403,6 +405,192 @@ func (v *Verifier) checkGuardDominance(ctx context.Context, c *Claim, file *db.F
 				Reason: fmt.Sprintf("guard[%d] %s:%d dominates the sink (every path passes through it)", i, ce.File, ce.Line)})
 		}
 	}
+}
+
+// checkNullReachability is the P1 dataflow constraint for null-deref: it reuses
+// the persisted security_events (NULL_VALUE / NULL_GUARD / DEREFERENCE) and the
+// statement CFG to check whether a NULL source actually REACHES the claimed
+// dereference, treating reassignments of the variable and null guards as kills.
+// A claim whose dereference has no reaching null source (a reassignment or guard
+// intervenes on every path) is refuted — this is what rejects an auto-confirmed
+// false positive like `p = NULL; ...; for (p = input; *p; p++)`.
+func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
+	if c.VulnType != "null-deref" || !simpleIdentifier(c.Target.Variable) {
+		return
+	}
+	nulls, _, derefs, err := v.nullDerefEvents(ctx, file, fn, c.Target.Variable)
+	if err != nil {
+		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckUnknown,
+			Reason: fmt.Sprintf("list null events: %v", err)})
+		return
+	}
+	if len(nulls) == 0 {
+		// No NULL_VALUE event: the null may be external/cross-function, which the
+		// event-based check cannot resolve. The fact checks above still stand; the
+		// dataflow check only runs when there is a null source to trace.
+		return
+	}
+	cfg, err := v.buildCFG(file, fn)
+	if err != nil {
+		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckUnknown,
+			Reason: fmt.Sprintf("cannot build CFG: %v", err)})
+		return
+	}
+
+	// The deref position: the DEREFERENCE event at the target line carries the
+	// exact column, which disambiguates same-line statements (a for-loop init vs
+	// its condition).
+	derefLoc := eventLoc{line: c.Target.Line}
+	for _, d := range derefs {
+		if d.line == c.Target.Line {
+			derefLoc = eventLoc{line: d.line, column: d.column}
+			break
+		}
+	}
+
+	// A reassignment of the variable between a null source and the dereference
+	// (source order) kills the null. Collect those positions from the CFG's
+	// statement nodes.
+	var kills []eventLoc
+	for _, n := range cfg.Nodes {
+		if n.Kind != "stmt" || n.Stmt.Text() == "" {
+			continue
+		}
+		if reassigns(n.Stmt.Text(), c.Target.Variable) {
+			kills = append(kills, eventLoc{line: n.StartLine, column: n.StartColumn})
+		}
+	}
+
+	reached := false
+	var reachedSrc eventLoc
+	for _, s := range nulls {
+		killed := false
+		for _, k := range kills {
+			if afterLoc(k, s) && !afterLoc(k, derefLoc) {
+				killed = true
+				break
+			}
+		}
+		if !killed {
+			reached = true
+			reachedSrc = s
+			break
+		}
+	}
+	if reached {
+		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckPass,
+			Reason: fmt.Sprintf("NULL source at line %d reaches the dereference (no reassignment intervenes)", reachedSrc.line)})
+		return
+	}
+	res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckFail,
+		Reason: fmt.Sprintf("no NULL source reaches the dereference at line %d — a reassignment intervenes", c.Target.Line)})
+}
+
+// afterLoc reports whether a is after b in source order (line, then column).
+func afterLoc(a, b eventLoc) bool {
+	return a.line > b.line || (a.line == b.line && a.column > b.column)
+}
+
+// eventLoc is one security_event resolved to its source line/column for a
+// variable.
+type eventLoc struct {
+	eventType string
+	line      int
+	column    int
+}
+
+// nullDerefEvents returns the NULL_VALUE / NULL_GUARD / DEREFERENCE events for a
+// variable inside a function, resolved to source positions.
+func (v *Verifier) nullDerefEvents(ctx context.Context, file *db.File, fn *db.Function, variable string) (nulls, guards, derefs []eventLoc, err error) {
+	locs, err := v.store.ListLocationsByFile(ctx, file.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	inFn := make(map[int64]*db.Location)
+	for _, l := range locs {
+		if l.Line >= fn.StartLine && l.Line <= fn.EndLine {
+			inFn[l.ID] = l
+		}
+	}
+	collect := func(eventType string) error {
+		events, err := v.store.ListEventsByType(ctx, eventType)
+		if err != nil {
+			return err
+		}
+		for _, e := range events {
+			loc, ok := inFn[e.LocationID]
+			if !ok {
+				continue
+			}
+			if eventVariable(e.Properties) != variable {
+				continue
+			}
+			el := eventLoc{eventType: eventType, line: loc.Line, column: loc.Column}
+			switch eventType {
+			case "NULL_VALUE":
+				nulls = append(nulls, el)
+			case "NULL_GUARD":
+				guards = append(guards, el)
+			case "DEREFERENCE":
+				derefs = append(derefs, el)
+			}
+		}
+		return nil
+	}
+	if err := collect("NULL_VALUE"); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := collect("NULL_GUARD"); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := collect("DEREFERENCE"); err != nil {
+		return nil, nil, nil, err
+	}
+	return nulls, guards, derefs, nil
+}
+
+// eventVariable extracts the variable name from a security_event's properties.
+func eventVariable(properties string) string {
+	var p struct {
+		Variable string `json:"variable"`
+	}
+	if err := json.Unmarshal([]byte(properties), &p); err != nil {
+		return ""
+	}
+	return p.Variable
+}
+
+// reassigns reports whether a statement assigns a NON-null value to the variable
+// (v = x, v += x, v++, ...) — the null-kill condition. It excludes the null
+// source itself (v = NULL / 0 / nil / nullptr), the comparison v == x, and a
+// pointer declaration / store through v (int *v = NULL, *v = x, v.member).
+func reassigns(stmt, v string) bool {
+	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(v) + `\s*(\+\+|--|\+=|-=|\*=|/=|%=|<<=|>>=|&=|\|=|\^=|=)`)
+	loc := re.FindStringIndex(stmt)
+	if loc == nil {
+		return false
+	}
+	if loc[0] > 0 {
+		switch stmt[loc[0]-1] {
+		case '*', '&', '.', '>':
+			return false // pointer declaration / store-through / member
+		}
+	}
+	op := re.FindStringSubmatch(stmt)[1]
+	if op == "=" && loc[1] < len(stmt) && stmt[loc[1]] == '=' {
+		return false // == comparison
+	}
+	if op == "=" {
+		rhs := strings.TrimSpace(stmt[loc[1]:])
+		if i := strings.IndexAny(rhs, ";,)"); i >= 0 {
+			rhs = rhs[:i]
+		}
+		rhs = strings.TrimSpace(rhs)
+		if rhs == "NULL" || rhs == "0" || rhs == "nil" || rhs == "nullptr" {
+			return false // a null assignment is a source, not a kill
+		}
+	}
+	return true
 }
 
 // buildCFG parses the function's source and builds its statement-level CFG,

@@ -295,4 +295,88 @@ func TestVerifyBufferOverflowInBounds(t *testing.T) {
 	}
 }
 
+// insertNullEvents indexes NULL_VALUE / DEREFERENCE security events for a
+// variable, mirroring what a real scan persists.
+func insertNullEvents(t *testing.T, s db.Store, fileID int64, nullLine, derefLine int, variable string) {
+	t.Helper()
+	ctx := context.Background()
+	mkLoc := func(line int) int64 {
+		id, err := s.InsertLocation(ctx, &db.Location{FileID: fileID, Line: line})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	nullLoc := mkLoc(nullLine)
+	derefLoc := mkLoc(derefLine)
+	if _, err := s.InsertEvent(ctx, &db.SecurityEvent{EventType: "NULL_VALUE", LocationID: nullLoc,
+		Properties: `{"definite":"true","variable":"` + variable + `"}`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertEvent(ctx, &db.SecurityEvent{EventType: "DEREFERENCE", LocationID: derefLoc,
+		Properties: `{"expression":"*` + variable + `","variable":"` + variable + `"}`}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifyNullReachabilityReaches(t *testing.T) {
+	root := t.TempDir()
+	src := "int f(void) {\n    int *p = NULL;\n    return *p;\n}\n"
+	srcPath := filepath.Join(root, "n.c")
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(root, "test.db")
+	d, err := db.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	t.Cleanup(func() { s.Close() })
+	fileID, _ := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(src)), LOC: 4})
+	_, _ = s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 4})
+	insertNullEvents(t, s, fileID, 2, 3, "p")
+
+	c := Claim{ClaimID: "n1", VulnType: "null-deref", Target: Target{File: srcPath, Function: "f", Line: 3, Variable: "p", Statement: "return *p;"}}
+	res := New(s, srcPath).Verify(context.Background(), &c)
+	if res.State != StateVerified {
+		t.Fatalf("state = %s, want VERIFIED; checks = %+v", res.State, res.Checks)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "null_reachability" && chk.Status != CheckPass {
+			t.Fatalf("null_reachability = %s, want pass; reason = %s", chk.Status, chk.Reason)
+		}
+	}
+}
+
+func TestVerifyNullReachabilityKilled(t *testing.T) {
+	root := t.TempDir()
+	src := "int f(int *input) {\n    int *p = NULL;\n    p = input;\n    return *p;\n}\n"
+	srcPath := filepath.Join(root, "n2.c")
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(root, "test.db")
+	d, err := db.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	t.Cleanup(func() { s.Close() })
+	fileID, _ := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(src)), LOC: 5})
+	_, _ = s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 5})
+	insertNullEvents(t, s, fileID, 2, 4, "p")
+
+	c := Claim{ClaimID: "n2", VulnType: "null-deref", Target: Target{File: srcPath, Function: "f", Line: 4, Variable: "p", Statement: "return *p;"}}
+	res := New(s, srcPath).Verify(context.Background(), &c)
+	if res.State != StateRefuted {
+		t.Fatalf("state = %s, want REFUTED; checks = %+v", res.State, res.Checks)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "null_reachability" && chk.Status != CheckFail {
+			t.Fatalf("null_reachability = %s, want fail; reason = %s", chk.Status, chk.Reason)
+		}
+	}
+}
+
 func claimPtr(c Claim) *Claim { return &c }
