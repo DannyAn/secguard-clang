@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/DannyAn/secguard-clang/internal/db"
+	"github.com/DannyAn/secguard-clang/internal/graph"
+	"github.com/DannyAn/secguard-clang/internal/parser"
 	"github.com/DannyAn/secguard-clang/internal/report"
 )
 
@@ -108,6 +110,7 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkStatement(ctx, c, &res)
 	v.checkEvidence(ctx, c, &res)
 	v.checkCounterevidence(ctx, c, &res)
+	v.checkGuardDominance(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
 	return v.finish(res)
 }
@@ -350,6 +353,89 @@ func (v *Verifier) checkBoundary(ctx context.Context, c *Claim, res *Result) {
 	}
 	res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckFail,
 		Reason: fmt.Sprintf("constant index %d < capacity %d (no boundary violation)", idx, cap)})
+}
+
+// checkGuardDominance is the P1 control-flow constraint: for a claimed guard it
+// builds the function's statement-level CFG (reusing graph.BuildStmtCFG) and
+// checks whether the guard's condition actually DOMINATES the sink — i.e. every
+// path to the sink passes through the guard. A guard that does not dominate (a
+// conditional guard on another branch) is a wrong control-flow claim and fails.
+// This is a necessary, not sufficient, condition for protection: it proves the
+// guard is on the path, not that its null-checked branch is the only safe one.
+func (v *Verifier) checkGuardDominance(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
+	if len(c.Counter) == 0 {
+		return
+	}
+	cfg, err := v.buildCFG(file, fn)
+	if err != nil {
+		res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
+			Reason: fmt.Sprintf("cannot build CFG: %v", err)})
+		return
+	}
+	sink := cfg.NodeAt(c.Target.Line)
+	if sink == nil {
+		res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
+			Reason: fmt.Sprintf("no CFG statement node contains sink line %d", c.Target.Line)})
+		return
+	}
+	for i, ce := range c.Counter {
+		if ce.Kind != "guard" {
+			continue
+		}
+		guard := findControlNode(cfg, ce.Line)
+		if guard == nil || ce.Line >= c.Target.Line {
+			continue // the lexical check already reported a non-guard / late guard
+		}
+		if cfg.ReachesAvoiding(cfg.Entry, map[int]bool{guard.ID: true}, sink.ID) {
+			res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckFail,
+				Reason: fmt.Sprintf("guard[%d] %s:%d does not dominate the sink: a path reaches line %d without passing through it", i, ce.File, ce.Line, c.Target.Line)})
+		} else {
+			res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckPass,
+				Reason: fmt.Sprintf("guard[%d] %s:%d dominates the sink (every path passes through it)", i, ce.File, ce.Line)})
+		}
+	}
+}
+
+// buildCFG parses the function's source and builds its statement-level CFG,
+// reusing the graph engine rather than re-deriving control flow.
+func (v *Verifier) buildCFG(file *db.File, fn *db.Function) (*graph.StmtCFG, error) {
+	src, err := readFile(file.Path, v.roots...)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := parser.NewParser().ParseCached(src, file.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer tree.Release()
+	for _, def := range tree.RootNode().FindAll("function_definition") {
+		if def.StartLine() != fn.StartLine {
+			continue
+		}
+		body := def.FindFirst("compound_statement")
+		if body == nil {
+			continue
+		}
+		return graph.BuildStmtCFG(*body, def.EndLine()), nil
+	}
+	return nil, fmt.Errorf("function_definition not found at line %d", fn.StartLine)
+}
+
+// findControlNode returns the condition header (if/while/for) at line, falling
+// back to the header that spans the line. A guard is a condition header, not the
+// leaf statement inside its branch.
+func findControlNode(cfg *graph.StmtCFG, line int) *graph.StmtNode {
+	for _, n := range cfg.Nodes {
+		if n.IsControl && n.StartLine == line {
+			return n
+		}
+	}
+	for _, n := range cfg.Nodes {
+		if n.IsControl && n.StartLine <= line && line <= n.EndLine {
+			return n
+		}
+	}
+	return nil
 }
 
 // finish folds the check list into the aggregate state and strength.
