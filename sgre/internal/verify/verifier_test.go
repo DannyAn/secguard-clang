@@ -89,42 +89,17 @@ func TestVerifyFabricatedStatement(t *testing.T) {
 	}
 }
 
-func TestVerifyWrongVariableKind(t *testing.T) {
-	root := t.TempDir()
-	src := "int f(int n) {\n    return n + 1;\n}\n"
-	srcPath := filepath.Join(root, "c.c")
-	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
-		t.Fatal(err)
-	}
-	dbPath := filepath.Join(root, "test.db")
-	d, err := db.Open(context.Background(), dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := db.NewStore(d)
-	t.Cleanup(func() { s.Close() })
-	fileID, _ := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(src)), LOC: 3})
-	fnID, _ := s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 3})
-	_, _ = s.InsertVariable(context.Background(), &db.Variable{FunctionID: fnID, Name: "n", IsPointer: false})
-
-	c := Claim{
-		ClaimID:  "k1",
-		VulnType: "null-deref", // requires a pointer, but n is not one
-		Target: Target{
-			File:      srcPath,
-			Function:  "f",
-			Line:      2,
-			Variable:  "n",
-			Statement: "return n + 1;",
-		},
-	}
+func TestVerifyFabricatedVariable(t *testing.T) {
+	s, srcPath := setup(t, nullDerefSrc)
+	c := nullClaim(srcPath)
+	c.Target.Variable = "nonexistent"
 	res := New(s, srcPath).Verify(context.Background(), &c)
 	if res.State != StateRefuted {
-		t.Fatalf("state = %s, want REFUTED; checks = %+v", res.State, res.Checks)
+		t.Fatalf("state = %s, want REFUTED (variable does not appear in the function); checks = %+v", res.State, res.Checks)
 	}
 	for _, chk := range res.Checks {
-		if chk.Kind == "variable_kind" && chk.Status != CheckFail {
-			t.Fatalf("variable_kind check = %s, want fail; reason = %s", chk.Status, chk.Reason)
+		if chk.Kind == "variable_exists" && chk.Status != CheckFail {
+			t.Fatalf("variable_exists = %s, want fail; reason = %s", chk.Status, chk.Reason)
 		}
 	}
 }

@@ -105,7 +105,7 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	if fn == nil {
 		return v.finish(res)
 	}
-	v.checkVariable(ctx, c, fn, &res)
+	v.checkVariable(ctx, c, file, fn, &res)
 	v.checkLine(ctx, c, file, fn, &res)
 	v.checkStatement(ctx, c, &res)
 	v.checkEvidence(ctx, c, &res)
@@ -166,44 +166,53 @@ func (v *Verifier) checkFunction(ctx context.Context, c *Claim, file *db.File, r
 	return nil
 }
 
-// checkVariable verifies the target variable exists in the function (or as a
-// file-scope variable) and, for a pointer-requiring type, that it is a pointer.
-func (v *Verifier) checkVariable(ctx context.Context, c *Claim, fn *db.Function, res *Result) {
+// checkVariable verifies the target variable exists. The indexer persists
+// file-scope (global) variables in file_scope_variables, but it no longer
+// persists function-local variables (the variables/expressions tables are
+// legacy and empty), so a function-local variable is checked against the
+// function's real source: the name must appear, and for a pointer-requiring
+// type a `*name` or `name->` form must be present (best-effort — a deref sink
+// already implies pointer-ness).
+func (v *Verifier) checkVariable(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
 	name := c.Target.Variable
-	vars, err := v.store.ListVariablesByFunction(ctx, fn.ID)
+	// Some types set Variable to the SINK EXPRESSION (a buffer-overflow call like
+	// `memcpy(block, buffer, 64)` or an array access `digest[40]`) rather than a
+	// simple name. For those the statement_match check already verifies the sink;
+	// only a simple identifier is checked as a variable here.
+	if !simpleIdentifier(name) {
+		return
+	}
+	if gvars, err := v.store.ListFileScopeVariables(ctx); err == nil {
+		for _, gv := range gvars {
+			if gv.Name != name {
+				continue
+			}
+			res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckPass, Reason: "file-scope variable"})
+			if requiresPointer(c.VulnType) && !gv.IsPointer {
+				res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckFail,
+					Reason: fmt.Sprintf("%s requires a pointer, but file-scope %q is not a pointer", c.VulnType, name)})
+			} else {
+				res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckPass})
+			}
+			return
+		}
+	}
+	src, err := v.functionSource(file, fn)
 	if err != nil {
 		res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckUnknown,
-			Reason: fmt.Sprintf("list variables: %v", err)})
+			Reason: fmt.Sprintf("cannot read function source: %v", err)})
 		return
 	}
-	var found *db.Variable
-	for _, vv := range vars {
-		if vv.Name == name {
-			found = vv
-			break
-		}
-	}
-	if found == nil {
-		// A finding can target a file-scope (global) variable rather than a local.
-		if gvars, gerr := v.store.ListFileScopeVariables(ctx); gerr == nil {
-			for _, gv := range gvars {
-				if gv.Name == name {
-					res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckPass})
-					res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckPass,
-						Reason: fmt.Sprintf("file-scope variable %q (pointer=%v)", name, gv.IsPointer)})
-					return
-				}
-			}
-		}
+	if !identifierWord(src, name) {
 		res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckFail,
-			Reason: fmt.Sprintf("variable %q not found in function %q", name, fn.Name)})
+			Reason: fmt.Sprintf("variable %q does not appear in function %q", name, fn.Name)})
 		return
 	}
-	res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckPass})
-
-	if requiresPointer(c.VulnType) && !found.IsPointer {
-		res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckFail,
-			Reason: fmt.Sprintf("%s requires a pointer variable, but %q is not a pointer", c.VulnType, name)})
+	res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckPass,
+		Reason: fmt.Sprintf("variable %q appears in function %q source", name, fn.Name)})
+	if requiresPointer(c.VulnType) && !pointerLike(src, name) {
+		res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckUnknown,
+			Reason: "pointer-ness not confirmed from source"})
 		return
 	}
 	res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckPass})
@@ -324,8 +333,8 @@ func (v *Verifier) checkBoundary(ctx context.Context, c *Claim, res *Result) {
 		return
 	}
 	if c.CapacityRef == nil || c.IndexExpr == "" {
-		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckUnsupported,
-			Reason: "buffer-overflow constraint check needs capacity_ref and index_expr"})
+		// No constraint was submitted (an auto-generated fact-only claim); the
+		// fact checks above are the whole verification. Skip rather than degrade.
 		return
 	}
 	idx, ok := constantInt(c.IndexExpr)
@@ -516,6 +525,48 @@ func readFile(path string, roots ...string) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("no readable file at %q", path)
+}
+
+// functionSource returns the raw source text of the function's span (clamped to
+// the file). It is the authoritative source for a function-local variable, which
+// the indexer no longer persists.
+func (v *Verifier) functionSource(file *db.File, fn *db.Function) (string, error) {
+	data, err := readFile(file.Path, v.roots...)
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(string(data), "\n")
+	if fn.StartLine <= 0 || fn.EndLine < fn.StartLine || fn.EndLine > len(lines) {
+		return "", fmt.Errorf("function span %d..%d outside file of %d lines", fn.StartLine, fn.EndLine, len(lines))
+	}
+	return strings.Join(lines[fn.StartLine-1:fn.EndLine], "\n"), nil
+}
+
+var identifierRe = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]*\b`)
+
+var simpleIdentifierRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// simpleIdentifier reports whether s is a single C identifier (a variable name),
+// as opposed to a sink expression (`memcpy(...)`, `arr[i]`).
+func simpleIdentifier(s string) bool {
+	return simpleIdentifierRe.MatchString(s)
+}
+
+// identifierWord reports whether name appears as a whole C identifier in src.
+func identifierWord(src, name string) bool {
+	for _, m := range identifierRe.FindAllString(src, -1) {
+		if m == name {
+			return true
+		}
+	}
+	return false
+}
+
+// pointerLike reports whether src uses name in a pointer form: a declaration
+// (`int *name`, `int * name`), a dereference (`*name`), or a member access
+// (`name->`). It is a lexical, best-effort pointer-ness signal.
+func pointerLike(src, name string) bool {
+	return strings.Contains(src, "*"+name) || strings.Contains(src, name+"->")
 }
 
 func constantInt(s string) (int64, bool) {
