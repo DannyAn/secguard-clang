@@ -180,6 +180,64 @@ func TestVerifyGuardCounterevidenceFabricated(t *testing.T) {
 	}
 }
 
+func TestVerifyGuardDominance(t *testing.T) {
+	s, srcPath := setup(t, nullDerefSrc)
+	c := nullClaim(srcPath)
+	c.Counter = []Counterevidence{{Kind: "guard", File: srcPath, Line: 2, Variable: "p"}}
+	res := New(s, srcPath).Verify(context.Background(), &c)
+	for _, chk := range res.Checks {
+		if chk.Kind == "guard_dominance" && chk.Status != CheckPass {
+			t.Fatalf("guard_dominance = %s, want pass; reason = %s", chk.Status, chk.Reason)
+		}
+	}
+	if res.State != StateVerified {
+		t.Fatalf("state = %s, want VERIFIED; checks = %+v", res.State, res.Checks)
+	}
+}
+
+const nonDominatingGuardSrc = "int f(int *p, int flag) {\n    if (flag) {\n        if (p == NULL) return -1;\n    }\n    return *p;\n}\n"
+
+func TestVerifyGuardDoesNotDominate(t *testing.T) {
+	root := t.TempDir()
+	srcPath := filepath.Join(root, "g.c")
+	if err := os.WriteFile(srcPath, []byte(nonDominatingGuardSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(root, "test.db")
+	d, err := db.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	t.Cleanup(func() { s.Close() })
+	fileID, _ := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(nonDominatingGuardSrc)), LOC: 6})
+	fnID, _ := s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 6})
+	_, _ = s.InsertVariable(context.Background(), &db.Variable{FunctionID: fnID, Name: "p", IsPointer: true})
+	_, _ = s.InsertVariable(context.Background(), &db.Variable{FunctionID: fnID, Name: "flag"})
+
+	c := Claim{
+		ClaimID:  "g1",
+		VulnType: "null-deref",
+		Target: Target{
+			File:      srcPath,
+			Function:  "f",
+			Line:      5,
+			Variable:  "p",
+			Statement: "return *p;",
+		},
+		Counter: []Counterevidence{{Kind: "guard", File: srcPath, Line: 3, Variable: "p"}},
+	}
+	res := New(s, srcPath).Verify(context.Background(), &c)
+	if res.State != StateRefuted {
+		t.Fatalf("state = %s, want REFUTED (conditional guard does not dominate); checks = %+v", res.State, res.Checks)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "guard_dominance" && chk.Status != CheckFail {
+			t.Fatalf("guard_dominance = %s, want fail; reason = %s", chk.Status, chk.Reason)
+		}
+	}
+}
+
 const bufferSrc = "int g_buf[10];\nvoid w(void) {\n    g_buf[12] = 0;\n}\n"
 
 func TestVerifyBufferOverflowConstantIndex(t *testing.T) {
