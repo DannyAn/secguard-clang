@@ -65,11 +65,25 @@ for (input_pointer = input; *input_pointer; input_pointer++)  // 982
 |---|---|---|
 | P0 | Claim Schema + 独立 Fact/Constraint Verifier + Shadow Mode | ✅ 已交付（#360/#364） |
 | P1（首项） | guard 支配性约束 | ✅ 已交付（#363） |
-| P1（数据流） | null-source 可达性约束 | ✅ 已交付（本 PR） |
+| P1（数据流） | null-source 可达性约束 | ✅ 已交付（#365） |
 | P1（剩余） | 完整 copy/kill 数据流、buffer-overflow 符号区间（复用 `runDataflow`/`runRangeDataflow`，把 per-scan 瞬态证明落成可查询事实层） | ⬜ 待做 |
-| P2 | SMT 求解器（Z3/CVC5）：整数范围、数组边界、指针偏移、路径约束；正确处理 SAT/UNSAT/UNKNOWN/超时 | ⬜ 待做（需选型） |
-| P3 | CBMC / Frama-C / ACSL / WP 集成（需证明价值，不破坏无需完整编译即可扫描） | ⬜ 待做 |
+| P2 | SMT 求解器（Z3/CVC5） | ❌ 判定不做（见下） |
+| P3 | CBMC / Frama-C / ACSL / WP 集成 | ❌ 判定不做（见下） |
 | Phase 4 完整 | 带人工标注的 TP/FP precision/recall 对照（含 suspected/possible 全量） | ⬜ 待做（需标注样本） |
+
+### P2 / P3 判定结论（最终决策：不做）
+
+**P2（SMT）不做**：secguard 事实来自 tree-sitter 语法 AST（`internal/parser`），不是语义 C 前端。
+SMT 需要精确的内存模型 / 整型提升 / UB / 指针别名语义，在语法 AST 上自建必然 unsound——issue §7 P2
+自己就写明「SAT 模型需进一步验证真实路径可行性」，即求解器模型可能与真实执行路径不符。此外 Z3/CVC5
+是 CGO 重型依赖，会破坏 5 平台 musl-static 单二进制发布；且现有 `range_flow.go` 区间分析 +
+`RangeOOBFilter`/`RangeFilter` 已覆盖 SMT 要解决的实用情形（常量索引越界、除数恒零区间）。一个 unsound
+的「已证明」比不证明更危险。
+
+**P3（CBMC/Frama-C）不做**：需要全量编译/预处理，直接违背「无需完整编译即可扫描」的核心能力，且是
+独立工具链、不可嵌入——引入等于把 secguard 变成 CBMC 的壳，价值为零。
+
+**结论**：证据驱动可验证判定机制在 **P0 + P1 收敛**，不引入形式化求解器 / 成熟验证工具。
 
 **不改变生产告警门禁**：现有 `findings.validation_status` / `strict` 导出门禁保持不变，验证内核
 继续以 Shadow Mode 旁路运行，直到 P1 剩余 + Phase 4 完整对照证明其相对现有架构更可靠
