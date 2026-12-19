@@ -68,17 +68,17 @@ type Obligation struct {
 // the AI's assertion about WHAT the program facts are, not a free-text verdict:
 // the verifier re-derives every fact from SGRE and compares.
 type Claim struct {
-	ClaimID    string           `json:"claim_id"`
-	FindingID  int64            `json:"finding_id,omitempty"`
-	VulnType   string           `json:"vuln_type"`
-	DetectorID string           `json:"detector_id,omitempty"`
-	Snapshot   SourceSnapshot   `json:"source_snapshot,omitempty"`
-	Target     Target           `json:"target"`
-	Entities   []ProgramEntity  `json:"program_entities,omitempty"`
-	Evidence   []EvidenceRef    `json:"supporting_evidence,omitempty"`
-	Counter    []Counterevidence `json:"counterevidence,omitempty"`
-	Obligations []Obligation    `json:"obligations,omitempty"`
-	Assumptions []string        `json:"assumptions,omitempty"`
+	ClaimID     string            `json:"claim_id"`
+	FindingID   int64             `json:"finding_id,omitempty"`
+	VulnType    string            `json:"vuln_type"`
+	DetectorID  string            `json:"detector_id,omitempty"`
+	Snapshot    SourceSnapshot    `json:"source_snapshot,omitempty"`
+	Target      Target            `json:"target"`
+	Entities    []ProgramEntity   `json:"program_entities,omitempty"`
+	Evidence    []EvidenceRef     `json:"supporting_evidence,omitempty"`
+	Counter     []Counterevidence `json:"counterevidence,omitempty"`
+	Obligations []Obligation      `json:"obligations,omitempty"`
+	Assumptions []string          `json:"assumptions,omitempty"`
 
 	// CapacityRef points at the declaration that fixes the object boundary, for
 	// the buffer-overflow constraint check: the verifier re-reads that line and
