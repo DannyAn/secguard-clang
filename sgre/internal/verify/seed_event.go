@@ -25,6 +25,7 @@ var constraintCoveredTypes = map[string]bool{
 	"stack-address-escape": true,
 	"invalid-free":         true,
 	"path-traversal":       true,
+	"race-condition":       true,
 }
 
 // variableCentricTypes are the types whose claimed target variable is a C
@@ -67,6 +68,12 @@ func (v *Verifier) checkSeedEvent(ctx context.Context, c *Claim, file *db.File, 
 	if typeHasDeepConstraint(c.VulnType) {
 		return
 	}
+	v.bindSeedEvent(ctx, c, file, res)
+}
+
+// bindSeedEvent is the reusable seed-event binding; a dedicated check can call
+// it for event categories it does not specialise.
+func (v *Verifier) bindSeedEvent(ctx context.Context, c *Claim, file *db.File, res *Result) {
 	spec, err := planner.GetVulnTypeSpec(c.VulnType)
 	if err != nil {
 		res.Checks = append(res.Checks, Check{Kind: "seed_event", Status: CheckUnsupported,

@@ -154,6 +154,7 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkStackAddressEscape(ctx, c, file, fn, &res)
 	v.checkInvalidFree(ctx, c, file, fn, &res)
 	v.checkPathTraversal(ctx, c, file, fn, &res)
+	v.checkRaceSharedAccess(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
 	v.checkDivideByZero(ctx, c, file, fn, &res)
 	v.checkDismissalBasis(c, &res)
@@ -1001,6 +1002,7 @@ var constraintKinds = map[string]bool{
 	"stack_escape_source":      true, // address of a caller-frame local escapes
 	"invalid_free_call":        true, // deallocator argument resolves to the claimed non-heap base
 	"path_traversal_arg":       true, // path argument / chmod mode witness
+	"race_shared_access":       true, // GLOBAL_ACCESS supports a shared-data race
 }
 
 // checkDismissalBasis guards against a VACUOUS dismissal: a defect_absent claim
