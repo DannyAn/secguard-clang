@@ -1085,10 +1085,14 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
       once, and do not pass `--ai-duration-ms` (Step 5.5 time is orchestrator
       overhead, measured in the observations row).
    g. **Machine claims:** the validator owns the optional `secguard_verify` /
-      `secguard verify` claims; the orchestrator does not run them. If a
-      validator reports a `claims_contradicting > 0`, include that fact in the
-      observations table; verification results never override the validation
-      verdict or the strict export gate.
+      `secguard verify` claims; the orchestrator does not run them. Claims may
+      include `program_entities` and `supporting_evidence`; the verifier now
+      binds `verdict_fact` refs to the finding's persisted facts, `graph_edge`
+      refs to real SGRE edges, and `macro`/`field`/`global_array` refs to parsed
+      or indexed declarations. A fabricated ref/entity fails; a validator must
+      not invent IDs/refs. If a validator reports `claims_contradicting > 0`,
+      include that fact in the observations table; verification results never
+      override the validation verdict or the strict export gate.
 
    **`summary` — 全轮汇总的唯一权威（控制台/最终报告不要自己相加 `audits`）:** the
    audit response carries `summary`, the scan-wide aggregate that the per-type

@@ -4,8 +4,10 @@ package verify
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DannyAn/secguard-clang/internal/db"
@@ -33,11 +35,15 @@ func setup(t *testing.T, src string) (db.Store, string) {
 	s := db.NewStore(d)
 	t.Cleanup(func() { s.Close() })
 
-	fileID, err := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(src)), LOC: 4})
+	loc := strings.Count(src, "\n")
+	if loc == 0 {
+		loc = 1
+	}
+	fileID, err := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(src)), LOC: loc})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 4}); err != nil {
+	if _, err := s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: loc}); err != nil {
 		t.Fatal(err)
 	}
 	return s, srcPath
@@ -647,5 +653,284 @@ func TestVerifyBoundaryAbsentStance(t *testing.T) {
 	res2 := New(s, srcPath).Verify(context.Background(), &inb)
 	if res2.State != StateVerified || res2.FindingDirection != DirectionAgainstFinding {
 		t.Fatalf("in-bounds + defect_absent: got %s/%s, want VERIFIED/against_finding; checks=%+v", res2.State, res2.FindingDirection, res2.Checks)
+	}
+}
+
+// The pointer-ness check now resolves the declaration from the parser AST.
+// A pointer parameter/local passes; a non-pointer parameter is a fact-level
+// refutation rather than an unverified "appears in source" heuristic.
+func TestVerifyPointerDeclarationFromAST(t *testing.T) {
+	ptrSrc := "int f(void) {\n    int x = 0;\n    int *p = &x;\n    return *p;\n}\n"
+	s, srcPath := setup(t, ptrSrc)
+	c := Claim{
+		ClaimID: "ptr-local", VulnType: "null-deref",
+		Target: Target{File: srcPath, Function: "f", Line: 4, Variable: "p", Statement: "return *p;"},
+	}
+	if res := New(s, srcPath).Verify(context.Background(), &c); res.State != StateVerified {
+		t.Fatalf("pointer local: state=%s, want VERIFIED; checks=%+v", res.State, res.Checks)
+	}
+
+	nonPtrSrc := "int f(int p) {\n    return *p;\n}\n"
+	s2, path2 := setup(t, nonPtrSrc)
+	c2 := Claim{
+		ClaimID: "nonptr-param", VulnType: "null-deref",
+		Target: Target{File: path2, Function: "f", Line: 2, Variable: "p", Statement: "return *p;"},
+	}
+	res := New(s2, path2).Verify(context.Background(), &c2)
+	if res.State != StateRefuted {
+		t.Fatalf("non-pointer parameter: state=%s, want REFUTED; checks=%+v", res.State, res.Checks)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "variable_kind" && chk.Status != CheckFail {
+			t.Fatalf("variable_kind = %s, want fail; reason=%s", chk.Status, chk.Reason)
+		}
+	}
+}
+
+// The guard check now requires the null-safe branch to be the only branch
+// reaching the sink. A guard that merely appears before the sink and dominates
+// it must not refute the defect when the null-unsafe branch can also reach it.
+func TestVerifyGuardBranchPolarity(t *testing.T) {
+	protectsSrc := "int f(int *p) {\n    if (p != NULL) {\n        return *p;\n    }\n    return 0;\n}\n"
+	s, path := setup(t, protectsSrc)
+	c := Claim{
+		ClaimID: "guard-protects", VulnType: "null-deref",
+		Target:  Target{File: path, Function: "f", Line: 3, Variable: "p", Statement: "return *p;"},
+		Counter: []Counterevidence{{Kind: "guard", File: path, Line: 2, Variable: "p"}},
+	}
+	res := New(s, path).Verify(context.Background(), &c)
+	if res.State != StateRefuted {
+		t.Fatalf("null-safe branch only: state=%s, want REFUTED (guard protects); checks=%+v", res.State, res.Checks)
+	}
+
+	nonProtectsSrc := "int f(int *p) {\n    if (p != NULL) {\n        p = p;\n    }\n    return *p;\n}\n"
+	s2, path2 := setup(t, nonProtectsSrc)
+	c2 := Claim{
+		ClaimID: "guard-not-protect", VulnType: "null-deref",
+		Target:  Target{File: path2, Function: "f", Line: 5, Variable: "p", Statement: "return *p;"},
+		Counter: []Counterevidence{{Kind: "guard", File: path2, Line: 2, Variable: "p"}},
+	}
+	res2 := New(s2, path2).Verify(context.Background(), &c2)
+	if res2.State != StateUnknown {
+		t.Fatalf("null-unsafe branch also reaches sink: state=%s, want UNKNOWN; checks=%+v", res2.State, res2.Checks)
+	}
+	foundGuard := false
+	for _, chk := range res2.Checks {
+		if chk.Kind == "guard_dominance" {
+			foundGuard = true
+			if chk.Status != CheckUnknown {
+				t.Fatalf("guard_dominance = %s, want unknown; reason=%s", chk.Status, chk.Reason)
+			}
+		}
+	}
+	if !foundGuard {
+		t.Fatalf("missing guard_dominance check: %+v", res2.Checks)
+	}
+}
+
+func TestVerifyDivideByZeroRange(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		line int
+		want State
+	}{
+		{
+			name: "definitely zero",
+			src:  "int f(int n) {\n    int d = 0;\n    return n / d;\n}\n",
+			line: 3, want: StateVerified,
+		},
+		{
+			name: "provably nonzero",
+			src:  "int f(int n) {\n    int d = 1;\n    return n / d;\n}\n",
+			line: 3, want: StateRefuted,
+		},
+		{
+			name: "interval includes zero",
+			src:  "int f(int n, int c) {\n    int d = 0;\n    if (c) { d = 1; }\n    return n / d;\n}\n",
+			line: 4, want: StateUnknown,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, path := setup(t, tc.src)
+			c := Claim{
+				ClaimID: "dz-" + tc.name, VulnType: "divide-by-zero",
+				Target: Target{File: path, Function: "f", Line: tc.line, Variable: "d", Statement: "return n / d;"},
+			}
+			res := New(s, path).Verify(context.Background(), &c)
+			if res.State != tc.want {
+				t.Fatalf("state=%s, want %s; checks=%+v", res.State, tc.want, res.Checks)
+			}
+		})
+	}
+}
+
+func TestVerifyOutOfBoundsConstraint(t *testing.T) {
+	src := "int f(void) {\n    char buf[4];\n    buf[5] = 0;\n}\n"
+	s, path := setup(t, src)
+	c := Claim{
+		ClaimID: "oob", VulnType: "out-of-bounds",
+		Target:      Target{File: path, Function: "f", Line: 3, Variable: "buf", Statement: "buf[5] = 0;"},
+		CapacityRef: &Target{File: path, Line: 2},
+		IndexExpr:   "5",
+	}
+	res := New(s, path).Verify(context.Background(), &c)
+	if res.State != StateVerified {
+		t.Fatalf("out-of-bounds constraint: state=%s, want VERIFIED; checks=%+v", res.State, res.Checks)
+	}
+	if res.Strength != StrengthConstraintChecked {
+		t.Fatalf("strength=%s, want CONSTRAINT_CHECKED", res.Strength)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "constraint" && chk.Status != CheckPass {
+			t.Fatalf("constraint=%s, want pass; reason=%s", chk.Status, chk.Reason)
+		}
+	}
+}
+
+// Verdict-fact evidence is now bound to the finding's persisted auto-confirm
+// facts, not merely to a readable source line. A fabricated ref/ID fails; a
+// finding with no persisted facts degrades to UNKNOWN rather than passing.
+func TestVerifyVerdictFactProvenanceBinding(t *testing.T) {
+	s, path := setup(t, nullDerefSrc)
+	ctx := context.Background()
+	fid, err := s.InsertFinding(ctx, &db.Finding{
+		RuleID: "CWE-476", VulnType: "null-deref", Severity: "high", Status: db.StatusAutoConfirmed,
+		FilePath: path, LineNumber: 3, FunctionName: "f", Variable: "p",
+		Properties: `{"auto_confirm_verdict_facts":[{"token":"sink","detail":"dereference of p"}]}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := Claim{
+		ClaimID: "vf", FindingID: fid, VulnType: "null-deref",
+		Target: Target{File: path, Function: "f", Line: 3, Variable: "p", Statement: "return *p;"},
+	}
+	c := base
+	c.Evidence = []EvidenceRef{{Kind: "verdict_fact", Ref: "sink", Provenance: path + ":3"}}
+	if res := New(s, path).Verify(ctx, &c); res.State != StateVerified {
+		t.Fatalf("persisted verdict_fact: state=%s, want VERIFIED; checks=%+v", res.State, res.Checks)
+	}
+
+	c2 := base
+	c2.ClaimID = "vf-bad"
+	c2.Evidence = []EvidenceRef{{Kind: "verdict_fact", Ref: "fabricated@fact", Provenance: path + ":3"}}
+	res := New(s, path).Verify(ctx, &c2)
+	if res.State != StateRefuted {
+		t.Fatalf("fabricated verdict_fact: state=%s, want REFUTED; checks=%+v", res.State, res.Checks)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "evidence_fact" && chk.Status != CheckFail {
+			t.Fatalf("evidence_fact=%s, want fail; reason=%s", chk.Status, chk.Reason)
+		}
+	}
+
+	// A finding with no persisted facts cannot bind a verdict_fact; it must not
+	// silently pass just because the source line is readable.
+	nofactID, err := s.InsertFinding(ctx, &db.Finding{
+		RuleID: "CWE-476", VulnType: "null-deref", Severity: "high", Status: "confirmed",
+		FilePath: path, LineNumber: 3, FunctionName: "f", Variable: "p", ScanID: "sc_nofact",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c3 := base
+	c3.ClaimID = "vf-nofact"
+	c3.FindingID = nofactID
+	c3.Evidence = []EvidenceRef{{Kind: "verdict_fact", Ref: "sink", Provenance: path + ":3"}}
+	res = New(s, path).Verify(ctx, &c3)
+	if res.State != StateUnknown {
+		t.Fatalf("missing persisted facts: state=%s, want UNKNOWN; checks=%+v", res.State, res.Checks)
+	}
+}
+
+// Program entity references (event/graph_edge) and graph-edge evidence are
+// resolved against the persisted SGRE graph, not accepted by name alone.
+func TestVerifyProgramEntityBindings(t *testing.T) {
+	s, path := setup(t, nullDerefSrc)
+	ctx := context.Background()
+	file, err := s.GetFileByPath(ctx, path)
+	if err != nil || file == nil {
+		t.Fatalf("get file: %v", err)
+	}
+	locID, err := s.InsertLocation(ctx, &db.Location{FileID: file.ID, Line: 3, Column: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventID, err := s.InsertEvent(ctx, &db.SecurityEvent{EventType: "DEREFERENCE", LocationID: locID, Properties: `{"variable":"p"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n1, err := s.GetOrCreateGraphNode(ctx, "function", 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2, err := s.GetOrCreateGraphNode(ctx, "function", 2, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeID, err := s.InsertGraphEdge(ctx, &db.GraphEdge{SrcID: n1, DstID: n2, EdgeType: "CALL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Claim{
+		ClaimID: "entities", VulnType: "null-deref",
+		Target: Target{File: path, Function: "f", Line: 3, Variable: "p", Statement: "return *p;"},
+		Entities: []ProgramEntity{
+			{Kind: "function", Name: "f"},
+			{Kind: "variable", Name: "p"},
+			{Kind: "event", ID: eventID, Name: "DEREFERENCE"},
+			{Kind: "graph_edge", ID: edgeID, Name: "CALL"},
+		},
+		Evidence: []EvidenceRef{{Kind: "graph_edge", Ref: fmt.Sprintf("CALL:%d", edgeID), Provenance: path + ":3"}},
+	}
+	if res := New(s, path).Verify(ctx, &c); res.State != StateVerified {
+		t.Fatalf("real event/graph entities: state=%s, want VERIFIED; checks=%+v", res.State, res.Checks)
+	}
+
+	c2 := c
+	c2.ClaimID = "entities-fake"
+	c2.Entities = []ProgramEntity{{Kind: "event", ID: 999999}}
+	c2.Evidence = nil
+	res := New(s, path).Verify(ctx, &c2)
+	if res.State != StateRefuted {
+		t.Fatalf("fake event entity: state=%s, want REFUTED; checks=%+v", res.State, res.Checks)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "program_entity" && chk.Status != CheckFail {
+			t.Fatalf("program_entity=%s, want fail; reason=%s", chk.Status, chk.Reason)
+		}
+	}
+}
+
+func TestVerifyProvenanceMacroFieldGlobalArray(t *testing.T) {
+	src := "int f(int *p) {\n    return *p;\n}\n#define LIMIT 4\nstruct S { int field; };\nint g[4];\n"
+	s, path := setup(t, src)
+	ctx := context.Background()
+	file, err := s.GetFileByPath(ctx, path)
+	if err != nil || file == nil {
+		t.Fatalf("get file: %v", err)
+	}
+	if _, err := s.InsertFileScopeVariable(ctx, &db.FileScopeVariable{FileID: file.ID, Name: "g", DeclarationLine: 6}); err != nil {
+		t.Fatal(err)
+	}
+	c := Claim{
+		ClaimID: "provenance", VulnType: "null-deref",
+		Target: Target{File: path, Function: "f", Line: 2, Variable: "p", Statement: "return *p;"},
+		Evidence: []EvidenceRef{
+			{Kind: "macro", Ref: "LIMIT", Provenance: path + ":4"},
+			{Kind: "field", Ref: "field", Provenance: path + ":5"},
+			{Kind: "global_array", Ref: "g", Provenance: path + ":6"},
+		},
+	}
+	res := New(s, path).Verify(ctx, &c)
+	if res.State != StateVerified {
+		t.Fatalf("macro/field/global_array provenance: state=%s, want VERIFIED; checks=%+v", res.State, res.Checks)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "evidence_fact" && chk.Status != CheckPass {
+			t.Fatalf("evidence_fact=%s, want pass; reason=%s", chk.Status, chk.Reason)
+		}
 	}
 }

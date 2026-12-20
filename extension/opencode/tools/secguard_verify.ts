@@ -28,7 +28,7 @@ export default tool({
       .string()
       .optional()
       .describe(
-        "JSON claim or claims array to verify. Required fields per claim: claim_id, vuln_type, target{file,function,line,variable[,statement]}. Optional: stance ('defect_present'|'defect_absent'), finding_id, counterevidence[{kind:'guard',file,line,variable}], capacity_ref{file,line}+index_expr (buffer-overflow). Every cited location must be a real file:line you read — the verifier rejects fabricated ones.",
+        "JSON claim or claims array to verify. Required fields per claim: claim_id, vuln_type, target{file,function,line,variable[,statement]}. Optional: stance ('defect_present'|'defect_absent'), finding_id, counterevidence[{kind:'guard',file,line,variable}], capacity_ref{file,line}+index_expr (buffer-overflow/out-of-bounds), program_entities[{kind:'function'|'variable'|'event'|'graph_edge',id,name}], supporting_evidence[{kind:'verdict_fact'|'graph_edge'|'macro'|'field'|'global_array',ref,provenance}]. Provenance is now bound to authoritative facts: verdict_fact refs must match the finding_id's persisted auto-confirm facts (finding file/line must match target); graph_edge refs use edge_type:id or numeric id and must exist; macro/field/global_array refs must resolve in the source/index. Fabricated refs/entities fail. divide-by-zero uses the pipeline range engine; buffer-overflow/out-of-bounds use constant index vs capacity.",
       ),
     scan_id: tool.schema
       .string()

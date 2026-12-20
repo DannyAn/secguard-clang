@@ -538,6 +538,32 @@ def check_validation_policy():
     print("  validation policy: full coverage by default, parallel slices, no user-selected 40-row budget")
 
 
+
+def check_verifier_coverage():
+    """Guard the #375 verifier improvements: AST/CFG facts instead of text
+    heuristics, the expanded constraint kinds, and authoritative fact binding."""
+    root = os.path.dirname(RELEASE)
+    with open(os.path.join(root, "sgre", "internal", "verify", "verifier.go"), encoding="utf-8") as f:
+        verifier = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "facts.go"), encoding="utf-8") as f:
+        facts = f.read()
+    for forbidden in ("func isNullGuard", "func pointerLike", "func reachesBySourceOrder", "func reassigns(", "func arrayCapacity(", "func identifierWord", "func functionSource", "arrayIndexRe"):
+        if forbidden in verifier:
+            fail(f"verifier.go: text-heuristic function {forbidden!r} regressed (issue #375)")
+    for required in ("functionVariableType", "guardBranchProtects", "statementReassigns",
+                     "checkDivideByZero", "arrayCapacityForTarget", "planner.RangeAt", "out-of-bounds"):
+        if required not in verifier:
+            fail(f"verifier.go: missing #375 verifier capability {required!r}")
+    for required in ("bindVerdictFact", "bindGraphEdge", "bindProgramEntity", "evidence_fact"):
+        if required not in facts:
+            fail(f"facts.go: missing #375 authoritative-fact binding {required!r}")
+    verify_tool = read("opencode/tools/secguard_verify.ts")
+    validator = read("shared/validator-body.md")
+    for required in ("program_entities", "supporting_evidence", "edge_type:id"):
+        if required not in verify_tool or required not in validator:
+            fail(f"#375 AI claim contract missing {required!r} in secguard_verify.ts or validator-body.md")
+    print("  verifier coverage: AST/CFG heuristics, OOB+divide constraints, authoritative provenance binding")
+
 def check_tool_arg_passing():
     """Guard the Bun.$ pre-joined-flag bug class.
 
@@ -694,6 +720,7 @@ def main():
     check_plugin_packaging()
     check_no_global_secguard_install()
     check_validation_policy()
+    check_verifier_coverage()
     check_hint_tokens()
     check_ci_templates()
     check_writeback_contract()

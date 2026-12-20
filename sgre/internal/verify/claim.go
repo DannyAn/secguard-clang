@@ -34,6 +34,8 @@ type Target struct {
 }
 
 // ProgramEntity references one authoritative SGRE entity the claim depends on.
+// The verifier re-resolves the entity by ID/name in the index; a fabricated
+// function/variable/event/graph_edge reference fails.
 type ProgramEntity struct {
 	Kind string `json:"kind"` // function | variable | event | graph_edge
 	ID   int64  `json:"id,omitempty"`
@@ -41,7 +43,11 @@ type ProgramEntity struct {
 	Role string `json:"role,omitempty"`
 }
 
-// EvidenceRef is one supporting-evidence citation with its provenance.
+// EvidenceRef is one supporting-evidence citation with its provenance. The
+// verifier binds Kind/Ref to an authoritative SGRE fact: verdict_fact must
+// match the FindingID's persisted auto-confirm verdict facts, graph_edge uses
+// edge_type:id or a numeric edge id, and macro/field/global_array must resolve
+// at Provenance (or in the target file when Provenance is omitted).
 type EvidenceRef struct {
 	Kind       string `json:"kind"` // verdict_fact | graph_edge | macro | field | global_array
 	Ref        string `json:"ref"`
