@@ -20,6 +20,7 @@ import secguard_schema from "../tools/secguard_schema"
 import secguard_types from "../tools/secguard_types"
 import secguard_metrics from "../tools/secguard_metrics"
 import secguard_finalize from "../tools/secguard_finalize"
+import secguard_verify from "../tools/secguard_verify"
 
 // KEEP IN SYNC with opencode/index.ts — the two OpenCode hosts share this
 // context-enhancement logic (resolveWorkDir + tool.execute.before + file.edited
@@ -50,6 +51,7 @@ export const SecGuardContextPlugin: Plugin = async ({
       secguard_types,
       secguard_metrics,
       secguard_finalize,
+      secguard_verify,
     },
 
     "tool.execute.before": async (input, output) => {

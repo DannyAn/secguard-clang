@@ -16,6 +16,7 @@ import secguard_schema from "./tools/secguard_schema"
 import secguard_types from "./tools/secguard_types"
 import secguard_metrics from "./tools/secguard_metrics"
 import secguard_finalize from "./tools/secguard_finalize"
+import secguard_verify from "./tools/secguard_verify"
 
 export default {
   id: "secguard-clang",
@@ -34,6 +35,7 @@ export default {
       secguard_types,
       secguard_metrics,
       secguard_finalize,
+      secguard_verify,
     },
   }),
 }

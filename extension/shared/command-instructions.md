@@ -7,7 +7,7 @@ Scan the codebase for security vulnerabilities using the SecGuard analysis pipel
 - **OpenCode** — you have MCP tools with underscore names: `secguard_scan`,
   `secguard_plan`, `secguard_report`, `secguard_review`, `secguard_types`,
   `secguard_status`, `secguard_index`, `secguard_schema`, `secguard_db`,
-  `secguard_metrics`. Use those TOOLS, never shell commands.
+  `secguard_metrics`, `secguard_verify`. Use those TOOLS, never shell commands.
 - **Claude Code (and any shell-only host)** — there are NO `secguard_*` tools.
   Run the `secguard` binary via Bash with a space: `secguard scan`, `secguard
   plan`, `secguard report`, `secguard types`, `secguard status`, `secguard
@@ -1025,13 +1025,41 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
       highest-severity / highest-risk first and record the remainder as "validation
       deferred" in the report's limitations — never silently export them as
       validated, and never skip a high-risk finding to save time.
-   g. **Failure downgrade:** a 5.5 sub-step failure (SQL error, `--validate-json`
-      reject, model unavailable, audit failure) does NOT fabricate verdicts. Either
-      re-run the failed sub-step or fall back to `--output-mode legacy` WITH an
-      explicit observations-table row
-      `| 5.5 | 独立告警验证未完成：<failed sub-step/reason>；result.sarif 含未验证 confirmed |`
-      — never silently claim a zero-false-positive result from an unvalidated scan.
-      Omit the row when 5.5 completes.
+    g. **Failure downgrade:** a 5.5 sub-step failure (SQL error, `--validate-json`
+       reject, model unavailable, audit failure) does NOT fabricate verdicts. Either
+       re-run the failed sub-step or fall back to `--output-mode legacy` WITH an
+       explicit observations-table row
+       `| 5.5 | 独立告警验证未完成：<failed sub-step/reason>；result.sarif 含未验证 confirmed |`
+       — never silently claim a zero-false-positive result from an unvalidated scan.
+       Omit the row when 5.5 completes.
+    h. **Machine claim verification (Shadow Mode, optional but recommended):**
+       for findings whose verdict rests on a machine-checkable property — a null
+       guard protecting the sink, a NULL source reaching (or not reaching) the
+       dereference, a constant index vs a declared capacity — submit a structured
+       Claim to the Independent Verification Kernel and let the deterministic
+       verifier re-derive the facts: `secguard_verify` (OpenCode) or
+       `secguard verify --claim <file> --db <abs db>` (Bash hosts; write the claim
+       JSON with the Write tool first, never a heredoc). Claim shape:
+       `[{"claim_id":"<unique>","finding_id":<id>,"vuln_type":"<type>",
+       "stance":"defect_present|defect_absent","target":{"file":"<abs path>",
+       "function":"<fn>","line":<n>,"variable":"<v>","statement":"<the sink line>"},
+       "counterevidence":[{"kind":"guard","file":"<abs path>","line":<n>,"variable":"<v>"}]}]`.
+       Rules: (1) `stance` encodes YOUR position — `defect_present` when you
+       confirmed the finding, `defect_absent` when you rejected it on a guard;
+       (2) read results by `finding_direction` (`supports_finding` /
+       `against_finding` / `inconclusive`), NEVER by state alone — REFUTED means
+       the claim's stance was overturned, which flips meaning with the stance;
+       (3) every cited file:line must be one you actually read — the verifier
+       rejects fabricated guards and hallucinated statements; (4) results are
+       persisted idempotently to `verification_results` and NEVER change
+       `validation_status` or the strict export gate — a `against_finding`
+       machine verdict on a finding you exported is a contradiction you must
+       resolve and note in the observations table, not a silent override.
+       Bounded: this supplements (does not replace) the source-grounded
+       reasoning above; a claim with no machine-checkable property gains
+       nothing. `secguard verify --scan-id <id> --db <abs db>` also runs a
+       fact-level drift pass over all confirmed findings when you only need
+       staleness checking.
 
    **`summary` — 全轮汇总的唯一权威（控制台/最终报告不要自己相加 `audits`）:** the
    audit response carries `summary`, the scan-wide aggregate that the per-type

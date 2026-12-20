@@ -147,6 +147,31 @@ repo-wide Grep counts as ONE source read, and you may use at most ONE per type
 (report it in `repo_greps`). If you already grepped for a symbol, use
 `secguard def` for its siblings rather than grepping again.
 
+**Machine claim verification — `secguard_verify` / `secguard verify`, for
+machine-checkable properties only.** When your verdict rests on a property the
+deterministic Independent Verification Kernel can check — a null guard
+dominating the sink, a NULL source reaching the dereference, a constant index
+vs a declared capacity — submit it as a structured Claim and let the machine
+re-derive the facts (it REFUSES fabricated guards and hallucinated statements):
+
+- `secguard_verify` with `claims` (a JSON string; on Bash hosts
+  `secguard verify --claim <file>` — write the JSON with the Write tool first,
+  never a heredoc). Claim shape: `[{"claim_id":"<unique>","vuln_type":"<type>",
+  "stance":"defect_present|defect_absent","target":{"file","function","line",
+  "variable","statement"},"counterevidence":[{"kind":"guard","file","line",
+  "variable"}]}]`.
+- `stance` encodes YOUR position: `defect_present` when you confirmed,
+  `defect_absent` when you dismissed on a guard/contract.
+- Read results by `finding_direction` — `supports_finding` / `against_finding`
+  / `inconclusive` — NEVER by state alone: REFUTED means the claim's stance was
+  overturned, so it flips meaning with the stance.
+- Every cited file:line must be one you actually read; the verifier checks the
+  real source and rejects invented ones.
+- Results persist to `verification_results` (idempotent on claim_id) and
+  change NOTHING in the export gate — a `against_finding` verdict on a
+  finding you confirmed is a signal to re-examine your reasoning and report
+  the contradiction, not an automatic override.
+
 **Call-site census — already in the Hint, never grep for callers.** The `callers@<census>`
 (divide-by-zero) and `callsites@<census>` (format-string/path-traversal, `N:all-literal`
 = every in-tree caller passes a compile-time constant) Hint tokens are a FULL
