@@ -58,8 +58,8 @@ amd64/arm64）。定制版（claude-cac / opencode-nga）另带 `codeagent-exten
   buffer/out-of-bounds 常量边界、divide-by-zero 的区间分析、use-after-free/double-free 的
   free/use 与 free/free CFG 可达性、deadlock 的 LOCK_ORDER 环、format-string 的非字面量
   格式参数、hardcoded-secret 的字面量；provenance 绑定到持久化 verdict facts / SGRE graph /
-  macro / field / global_array。其余注册类型绑定 target line 的 detector seed event；
-  更深语义检查继续逐类补。
+  macro / field / global_array。所有 32 个注册类型现在都有独立 verifier 检查；无法独立重算的事件类别回退到
+  target line 的 detector seed event 绑定。
 
 ## 校验
 

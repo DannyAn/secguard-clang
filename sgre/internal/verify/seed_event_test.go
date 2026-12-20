@@ -126,3 +126,13 @@ func TestVerifyEveryRegisteredTypeHasStructuredCoverage(t *testing.T) {
 		}
 	}
 }
+
+// The acceptance target is full registered-type coverage: every type must have
+// a dedicated verifier path, not only the generic seed-event fallback.
+func TestVerifyAllRegisteredTypesHaveDedicatedCheck(t *testing.T) {
+	for _, vt := range planner.AllVulnTypes() {
+		if kind := verifierCoverageKind(vt); kind != "constraint" {
+			t.Errorf("%s: coverage kind = %q, want dedicated constraint", vt, kind)
+		}
+	}
+}

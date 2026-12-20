@@ -44,6 +44,7 @@ var constraintCoveredTypes = map[string]bool{
 	"implicit-contract":     true,
 	"memory-leak":           true,
 	"resource-leak":         true,
+	"uninit":                true,
 }
 
 // variableCentricTypes are the types whose claimed target variable is a C

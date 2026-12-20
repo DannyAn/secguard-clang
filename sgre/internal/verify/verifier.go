@@ -157,6 +157,7 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkRaceSharedAccess(ctx, c, file, fn, &res)
 	v.checkEventExpression(ctx, c, file, fn, &res)
 	v.checkLeakPath(ctx, c, file, fn, &res)
+	v.checkUninitUse(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
 	v.checkDivideByZero(ctx, c, file, fn, &res)
 	v.checkDismissalBasis(c, &res)
@@ -1007,6 +1008,7 @@ var constraintKinds = map[string]bool{
 	"race_shared_access":       true, // GLOBAL_ACCESS supports a shared-data race
 	"event_expression":         true, // event expression witness exists in the parser AST
 	"leak_path":                true, // allocation/acquire reaches exit without a release
+	"uninit_use":               true, // stack use path avoids initialization / parser use witness
 }
 
 // checkDismissalBasis guards against a VACUOUS dismissal: a defect_absent claim
