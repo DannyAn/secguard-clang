@@ -15,6 +15,7 @@ import (
 	"github.com/DannyAn/secguard-clang/internal/db"
 	"github.com/DannyAn/secguard-clang/internal/graph"
 	"github.com/DannyAn/secguard-clang/internal/parser"
+	"github.com/DannyAn/secguard-clang/internal/planner"
 	"github.com/DannyAn/secguard-clang/internal/report"
 )
 
@@ -141,11 +142,24 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkVariable(ctx, c, file, fn, &res)
 	v.checkLine(ctx, c, file, fn, &res)
 	v.checkStatement(ctx, c, &res)
+	v.checkSeedEvent(ctx, c, file, &res)
 	v.checkEvidence(ctx, c, &res)
-	v.checkCounterevidence(ctx, c, &res)
-	v.checkGuardDominance(ctx, c, file, fn, &res)
+	v.checkProgramEntities(ctx, c, file, fn, &res)
+	v.checkCounterevidence(ctx, c, file, fn, &res)
 	v.checkNullReachability(ctx, c, file, fn, &res)
+	v.checkLifetimeReachability(ctx, c, file, fn, &res)
+	v.checkDeadlockCycle(ctx, c, file, fn, &res)
+	v.checkFormatString(ctx, c, file, fn, &res)
+	v.checkHardcodedSecret(ctx, c, file, fn, &res)
+	v.checkStackAddressEscape(ctx, c, file, fn, &res)
+	v.checkInvalidFree(ctx, c, file, fn, &res)
+	v.checkPathTraversal(ctx, c, file, fn, &res)
+	v.checkRaceSharedAccess(ctx, c, file, fn, &res)
+	v.checkEventExpression(ctx, c, file, fn, &res)
+	v.checkLeakPath(ctx, c, file, fn, &res)
+	v.checkUninitUse(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
+	v.checkDivideByZero(ctx, c, file, fn, &res)
 	v.checkDismissalBasis(c, &res)
 	return v.finish(res)
 }
@@ -209,6 +223,9 @@ func (v *Verifier) checkFunction(ctx context.Context, c *Claim, file *db.File, r
 // type a `*name` or `name->` form must be present (best-effort — a deref sink
 // already implies pointer-ness).
 func (v *Verifier) checkVariable(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
+	if !variableCentricType(c.VulnType) {
+		return
+	}
 	name := c.Target.Variable
 	// Some types set Variable to the SINK EXPRESSION (a buffer-overflow call like
 	// `memcpy(block, buffer, 64)` or an array access `digest[40]`) rather than a
@@ -232,25 +249,29 @@ func (v *Verifier) checkVariable(ctx context.Context, c *Claim, file *db.File, f
 			return
 		}
 	}
-	src, err := v.functionSource(file, fn)
-	if err != nil {
+	// Resolve a structured parameter/local declaration from the parser AST. The
+	// old lexical pointer heuristic could not distinguish a pointer use from a
+	// declaration and is intentionally gone.
+	declFound, declPointer, declErr := v.functionVariableType(file, fn, name)
+	if declErr == nil && declFound {
+		res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckPass,
+			Reason: fmt.Sprintf("variable %q has a parameter/local declaration in function %q", name, fn.Name)})
+		if requiresPointer(c.VulnType) && !declPointer {
+			res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckFail,
+				Reason: fmt.Sprintf("%s requires a pointer, but %q is declared as a non-pointer", c.VulnType, name)})
+			return
+		}
+		res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckPass,
+			Reason: "declaration pointer-ness confirmed from AST"})
+		return
+	}
+	if declErr != nil {
 		res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckUnknown,
-			Reason: fmt.Sprintf("cannot read function source: %v", err)})
+			Reason: fmt.Sprintf("cannot parse function to resolve variable %q: %v", name, declErr)})
 		return
 	}
-	if !identifierWord(src, name) {
-		res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckFail,
-			Reason: fmt.Sprintf("variable %q does not appear in function %q", name, fn.Name)})
-		return
-	}
-	res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckPass,
-		Reason: fmt.Sprintf("variable %q appears in function %q source", name, fn.Name)})
-	if requiresPointer(c.VulnType) && !pointerLike(src, name) {
-		res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckUnknown,
-			Reason: "pointer-ness not confirmed from source"})
-		return
-	}
-	res.Checks = append(res.Checks, Check{Kind: "variable_kind", Status: CheckPass})
+	res.Checks = append(res.Checks, Check{Kind: "variable_exists", Status: CheckFail,
+		Reason: fmt.Sprintf("no parameter/local/file-scope declaration resolves variable %q in function %q", name, fn.Name)})
 }
 
 // checkLine verifies the target line is inside the file and inside the function.
@@ -292,39 +313,20 @@ func (v *Verifier) checkStatement(ctx context.Context, c *Claim, res *Result) {
 		Reason: fmt.Sprintf("source line %d is %q, which does not contain the claimed statement %q", c.Target.Line, line, c.Target.Statement)})
 }
 
-// checkEvidence verifies each supporting-evidence citation's provenance is a
-// real, readable source location. It does not yet resolve a verdict_fact /
-// graph ref back to the pipeline's computed fact — that mapping lands with AI
-// claim production — but it confirms the cited file:line is not fabricated.
-func (v *Verifier) checkEvidence(ctx context.Context, c *Claim, res *Result) {
-	for i, ev := range c.Evidence {
-		if strings.TrimSpace(ev.Provenance) == "" {
-			continue
-		}
-		file, line, ok := splitProvenance(ev.Provenance)
-		if !ok {
-			res.Checks = append(res.Checks, Check{Kind: "evidence_provenance", Status: CheckUnsupported,
-				Reason: fmt.Sprintf("evidence[%d] provenance %q is not a file:line", i, ev.Provenance)})
-			continue
-		}
-		if report.SourceLineText(file, line, v.roots...) == "" {
-			res.Checks = append(res.Checks, Check{Kind: "evidence_provenance", Status: CheckUnknown,
-				Reason: fmt.Sprintf("evidence[%d] provenance %s:%d is unreadable", i, file, line)})
-			continue
-		}
-		res.Checks = append(res.Checks, Check{Kind: "evidence_provenance", Status: CheckPass,
-			Reason: fmt.Sprintf("evidence[%d] provenance %s:%d resolves", i, file, line)})
+// checkCounterevidence verifies each claimed counter-example is real and that
+// its guard protects the sink. It uses the parser/CFG, not a source-line text
+// heuristic: the cited control condition must establish the variable non-null
+// on exactly the branch that reaches the sink, and the guard must dominate the
+// sink. A real null guard that does not protect the sink only invalidates that
+// cited counter-evidence for a defect_present claim; it overturns a defect_absent
+// claim. A fabricated guard overturns a defect_absent claim outright.
+func (v *Verifier) checkCounterevidence(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
+	if len(c.Counter) == 0 {
+		return
 	}
-}
-
-// checkCounterevidence verifies each claimed counter-example is real: a cited
-// guard line must exist, hold a null/guard check on the variable, and sit before
-// the sink inside the same function. The outcome is stance-oriented: a fabricated
-// guard overturns a defect_absent claim (its dismissal basis is false → REFUTED)
-// but only degrades a defect_present claim to UNKNOWN (an ineffective cited
-// counter-example does not refute the defect assertion itself — the claim's
-// author must fix or drop the citation and resubmit).
-func (v *Verifier) checkCounterevidence(ctx context.Context, c *Claim, res *Result) {
+	var cfg *graph.StmtCFG
+	var cfgErr error
+	cfgBuilt := false
 	for i, ce := range c.Counter {
 		if ce.Kind != "guard" {
 			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckUnsupported,
@@ -357,23 +359,132 @@ func (v *Verifier) checkCounterevidence(ctx context.Context, c *Claim, res *Resu
 				Reason: fmt.Sprintf("cited guard %s:%d is at/after the sink line %d and cannot dominate it: %s", ce.File, ce.Line, c.Target.Line, invalidNote)})
 			continue
 		}
-		if isNullGuard(line, variable) {
-			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckPass,
-				Reason: fmt.Sprintf("guard %s:%d is a real null check on %q before the sink", ce.File, ce.Line, variable)})
-		} else {
+		if !cfgBuilt {
+			cfg, cfgErr = v.buildCFG(file, fn)
+			cfgBuilt = true
+		}
+		if cfgErr != nil {
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckUnknown,
+				Reason: fmt.Sprintf("cannot build CFG to validate guard %s:%d: %v", ce.File, ce.Line, cfgErr)})
+			continue
+		}
+		guard := findControlNode(cfg, ce.Line)
+		if guard == nil {
 			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: invalidStatus,
-				Reason: fmt.Sprintf("cited guard %s:%d is %q, not a null check on %q: %s", ce.File, ce.Line, line, variable, invalidNote)})
+				Reason: fmt.Sprintf("cited guard %s:%d is not a control-flow condition: %s", ce.File, ce.Line, invalidNote)})
+			continue
+		}
+		cond := controlCondition(guard.Stmt)
+		safeTrue := containsString(parser.GuardedNonnullVars(cond), variable)
+		safeFalse := containsString(parser.NullCheckedVars(cond), variable)
+		if safeTrue == safeFalse {
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: invalidStatus,
+				Reason: fmt.Sprintf("cited guard %s:%d is not a null check on %q: %s", ce.File, ce.Line, variable, invalidNote)})
+			continue
+		}
+		res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckPass,
+			Reason: fmt.Sprintf("guard %s:%d is a real null check on %q, parsed from the AST", ce.File, ce.Line, variable)})
+		sink := derefStmtNode(cfg, eventLoc{line: c.Target.Line, column: c.Target.Column})
+		if sink == nil {
+			res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
+				Reason: fmt.Sprintf("no CFG statement node contains sink line %d", c.Target.Line)})
+			continue
+		}
+		protective, reason := guardBranchProtects(cfg, guard, sink, cond, variable)
+		if !protective {
+			if c.Stance == StanceDefectAbsent {
+				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckFail,
+					Reason: fmt.Sprintf("guard[%d] %s:%d does not protect the sink: %s, so the dismissal is overturned", i, ce.File, ce.Line, reason)})
+			} else {
+				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
+					Reason: fmt.Sprintf("guard[%d] %s:%d does not protect the sink: %s, so this cited counter-evidence does not refute the defect", i, ce.File, ce.Line, reason)})
+			}
+			continue
+		}
+		if c.Stance == StanceDefectAbsent {
+			res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckPass,
+				Reason: fmt.Sprintf("guard[%d] %s:%d dominates and protects the sink: the dismissal basis holds", i, ce.File, ce.Line)})
+		} else {
+			res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckFail,
+				Reason: fmt.Sprintf("guard[%d] %s:%d dominates and protects the sink (the null-safe branch is the only one reaching it): the claimed defect is protected against", i, ce.File, ce.Line)})
 		}
 	}
 }
 
-var arrayIndexRe = regexp.MustCompile(`\[([0-9]+)\]`)
+// arrayCapacityForTarget resolves the array capacity from the parsed declaration
+// at CapacityRef, for the actual target variable. The old regex picked the
+// first [N] on the line and could attribute the wrong capacity to
+// `int a[4], b[8]`.
+func (v *Verifier) arrayCapacityForTarget(ctx context.Context, c *Claim, capRef *Target) (int64, bool) {
+	if capRef == nil || strings.TrimSpace(capRef.File) == "" {
+		return 0, false
+	}
+	variable := strings.TrimSpace(capRef.Variable)
+	if variable == "" {
+		variable = c.Target.Variable
+	}
+	if variable == "" {
+		return 0, false
+	}
+	tree, err := v.parseSourceFile(capRef.File)
+	if err != nil {
+		return 0, false
+	}
+	defer tree.Release()
+	root := tree.RootNode()
+	macros := parser.CollectMacroValues(root)
+	for _, decl := range root.FindAll("declaration") {
+		if capRef.Line > 0 && decl.StartLine() != capRef.Line {
+			continue
+		}
+		for _, child := range decl.NamedChildren() {
+			if isDeclarationTypeKind(child.Kind()) {
+				continue
+			}
+			if n, ok := findArrayDeclarator(child, variable); ok {
+				size := n.ChildByFieldName("size")
+				if size == nil {
+					continue
+				}
+				if val, ok := constantInt(size.Text()); ok {
+					return val, true
+				}
+				if val, ok := macros[strings.TrimSpace(size.Text())]; ok {
+					return int64(val), true
+				}
+			}
+		}
+	}
+	return 0, false
+}
 
-// checkBoundary implements the buffer-overflow constant-index constraint: it
-// re-reads the capacity declaration and the access index from source and
-// compares them. A symbolic index degrades to UNKNOWN (range analysis is P1).
+func findArrayDeclarator(n parser.Node, variable string) (parser.Node, bool) {
+	if n.Kind() == "array_declarator" {
+		if found, _ := declaratorNameAndPointer(n, variable, false); found {
+			return n, true
+		}
+	}
+	switch n.Kind() {
+	case "init_declarator":
+		if d := n.ChildByFieldName("declarator"); d != nil {
+			return findArrayDeclarator(*d, variable)
+		}
+	case "pointer_declarator", "parenthesized_declarator", "array_declarator":
+		for _, child := range n.NamedChildren() {
+			if found, ok := findArrayDeclarator(child, variable); ok {
+				return found, true
+			}
+		}
+	}
+	return parser.Node{}, false
+}
+
+// checkBoundary implements the buffer-overflow/out-of-bounds constant-index
+// constraint: it re-reads the capacity declaration and the access index from
+// source and compares them. A symbolic index degrades to UNKNOWN (range
+// analysis is P1).
 func (v *Verifier) checkBoundary(ctx context.Context, c *Claim, res *Result) {
-	if c.VulnType != "buffer-overflow" {
+	if c.VulnType != "buffer-overflow" && c.VulnType != "out-of-bounds" {
 		return
 	}
 	if c.CapacityRef == nil || c.IndexExpr == "" {
@@ -387,16 +498,10 @@ func (v *Verifier) checkBoundary(ctx context.Context, c *Claim, res *Result) {
 			Reason: fmt.Sprintf("index %q is symbolic; constant-vs-capacity comparison needs range analysis (P1)", c.IndexExpr)})
 		return
 	}
-	capLine := report.SourceLineText(c.CapacityRef.File, c.CapacityRef.Line, v.roots...)
-	if capLine == "" {
-		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckUnknown,
-			Reason: fmt.Sprintf("cannot read capacity declaration %s:%d", c.CapacityRef.File, c.CapacityRef.Line)})
-		return
-	}
-	cap, ok := arrayCapacity(capLine)
+	cap, ok := v.arrayCapacityForTarget(ctx, c, c.CapacityRef)
 	if !ok {
 		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckUnknown,
-			Reason: fmt.Sprintf("capacity declaration %q has no literal [N] to compare against", capLine)})
+			Reason: fmt.Sprintf("capacity declaration %s:%d has no resolved [N] for target %q", c.CapacityRef.File, c.CapacityRef.Line, c.Target.Variable)})
 		return
 	}
 	// `idx >= cap` is the DEFECT-HOLDS signal (a boundary violation is proven).
@@ -420,66 +525,93 @@ func (v *Verifier) checkBoundary(ctx context.Context, c *Claim, res *Result) {
 		Reason: fmt.Sprintf("constant index %d < capacity %d (no boundary violation)", idx, cap)})
 }
 
-// checkGuardDominance is the P1 control-flow constraint: for a claimed guard it
-// builds the function's statement-level CFG (reusing graph.BuildStmtCFG) and
-// checks whether the guard's condition actually DOMINATES the sink — i.e. every
-// path to the sink passes through the guard. The outcome is stance-oriented:
+// checkDivideByZero verifies a divide-by-zero finding with the pipeline's
+// existing cross-assignment range engine (planner.RangeAt), not by re-reading a
+// text hint. It only settles when the divisor's interval is known:
+//   - exactly-zero interval -> defect present;
+//   - a non-zero interval -> defect absent;
+//   - an interval containing zero (but not exactly zero) -> UNKNOWN.
 //
-//   - defect_present: a DOMINATING guard overturns the defect claim (REFUTED,
-//     leaning false-positive); a non-dominating guard only invalidates that
-//     cited counter-evidence (UNKNOWN — the defect assertion itself stands).
-//   - defect_absent: a DOMINATING guard validates the dismissal (VERIFIED,
-//     leaning false-positive); a non-dominating guard overturns the dismissal
-//     (REFUTED, leaning true-positive).
-//
-// Dominance is a necessary, not sufficient, condition for protection: it proves
-// the guard is on the path, not that its null-checked branch is the only safe one.
-func (v *Verifier) checkGuardDominance(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
-	if len(c.Counter) == 0 {
+// The target line must contain a `/` or `%` whose divisor mentions the claimed
+// variable; otherwise the check cannot bind the interval to the claim.
+func (v *Verifier) checkDivideByZero(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
+	if c.VulnType != "divide-by-zero" || !simpleIdentifier(c.Target.Variable) {
 		return
 	}
-	cfg, err := v.buildCFG(file, fn)
+	tree, def, err := v.parseFunction(file, fn)
 	if err != nil {
-		res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
-			Reason: fmt.Sprintf("cannot build CFG: %v", err)})
+		res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckUnknown,
+			Reason: fmt.Sprintf("cannot parse function for divide constraint: %v", err)})
 		return
 	}
-	// Resolve the sink with column awareness, not NodeAt(line): a for-cond
-	// deref has no node of its own and NodeAt(line) would land on the init leaf
-	// (the same shape a8da6a9 fixed for null_reachability). c.Target.Column is
-	// used when present; when it is 0 derefStmtNode falls back to NodeAt(line).
-	sink := derefStmtNode(cfg, eventLoc{line: c.Target.Line, column: c.Target.Column})
-	if sink == nil {
-		res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
-			Reason: fmt.Sprintf("no CFG statement node contains sink line %d", c.Target.Line)})
+	defer tree.Release()
+	body := def.ChildByFieldName("body")
+	if body == nil {
+		res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckUnknown,
+			Reason: "function has no body"})
 		return
 	}
-	for i, ce := range c.Counter {
-		if ce.Kind != "guard" {
+	if !divisionUsesVariable(*body, c.Target.Line, c.Target.Variable) {
+		res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckUnknown,
+			Reason: fmt.Sprintf("target line %d has no `/` or `%%` with divisor %q", c.Target.Line, c.Target.Variable)})
+		return
+	}
+	snap := planner.RangeAt(fn, *body, c.Target.Variable, c.Target.Line)
+	if !snap.Known {
+		res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckUnknown,
+			Reason: fmt.Sprintf("range analysis has no bounded interval for divisor %q at line %d", c.Target.Variable, c.Target.Line)})
+		return
+	}
+	switch {
+	case snap.DefinitelyZero:
+		if c.Stance == StanceDefectAbsent {
+			res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckFail,
+				Reason: fmt.Sprintf("divisor %q has interval %s (exactly zero), so the dismissal is overturned", c.Target.Variable, snap.Interval)})
+			return
+		}
+		res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckPass,
+			Reason: fmt.Sprintf("divisor %q has interval %s (exactly zero): divide-by-zero proven", c.Target.Variable, snap.Interval)})
+	case snap.NonZero:
+		if c.Stance == StanceDefectAbsent {
+			res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckPass,
+				Reason: fmt.Sprintf("divisor %q has non-zero interval %s, so the dismissal is supported", c.Target.Variable, snap.Interval)})
+			return
+		}
+		res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckFail,
+			Reason: fmt.Sprintf("divisor %q has non-zero interval %s: divide-by-zero refuted", c.Target.Variable, snap.Interval)})
+	default:
+		res.Checks = append(res.Checks, Check{Kind: "divide_by_zero", Status: CheckUnknown,
+			Reason: fmt.Sprintf("divisor %q interval %s contains zero but is not exactly zero; cannot settle", c.Target.Variable, snap.Interval)})
+	}
+}
+
+func divisionUsesVariable(body parser.Node, line int, variable string) bool {
+	for _, expr := range body.FindAll("binary_expression") {
+		if expr.StartLine() != line {
 			continue
 		}
-		guard := findControlNode(cfg, ce.Line)
-		if guard == nil || ce.Line >= c.Target.Line {
-			continue // the lexical check already reported a non-guard / late guard
+		op := parser.BinaryOperator(expr)
+		if op != "/" && op != "%" {
+			continue
 		}
-		if cfg.ReachesAvoiding(cfg.Entry, map[int]bool{guard.ID: true}, sink.ID) {
-			if c.Stance == StanceDefectAbsent {
-				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckFail,
-					Reason: fmt.Sprintf("guard[%d] %s:%d does not dominate the sink: a path reaches line %d without passing through it, so the dismissal is overturned", i, ce.File, ce.Line, c.Target.Line)})
-			} else {
-				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
-					Reason: fmt.Sprintf("guard[%d] %s:%d does not dominate the sink (a path reaches line %d without it), so this cited counter-evidence does not protect the dereference", i, ce.File, ce.Line, c.Target.Line)})
-			}
-		} else {
-			if c.Stance == StanceDefectAbsent {
-				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckPass,
-					Reason: fmt.Sprintf("guard[%d] %s:%d dominates the sink (every path passes through it): the dismissal basis holds", i, ce.File, ce.Line)})
-			} else {
-				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckFail,
-					Reason: fmt.Sprintf("guard[%d] %s:%d dominates the sink (every path passes through it): the claimed defect is protected against on every path", i, ce.File, ce.Line)})
-			}
+		children := expr.NamedChildren()
+		if len(children) >= 2 && containsIdentifier(children[1], variable) {
+			return true
 		}
 	}
+	for _, assign := range body.FindAll("assignment_expression") {
+		if assign.StartLine() != line {
+			continue
+		}
+		op := parser.AssignmentOperator(assign)
+		if op != "/=" && op != "%=" {
+			continue
+		}
+		if _, rhs, ok := assign.AssignParts(); ok && containsIdentifier(rhs, variable) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkNullReachability is the P1 dataflow constraint for null-deref: it reuses
@@ -491,8 +623,9 @@ func (v *Verifier) checkGuardDominance(ctx context.Context, c *Claim, file *db.F
 // kill node (cfg.ReachesAvoiding). A conditional kill inside an if-branch
 // therefore does NOT mask a null source on the fall-through path (the
 // source-order heuristic wrongly REFUTED `p = NULL; if (c) p = input; *p`).
-// Only when a null source or the deref cannot be resolved to a CFG node does
-// the check fall back to the conservative source-order heuristic.
+// A null source that cannot be resolved to a CFG node degrades the check to
+// UNKNOWN; there is no source-order fallback that could wrongly REFUTE a live
+// path.
 // A claim whose dereference has no reaching null source is refuted — this is
 // what rejects an auto-confirmed false positive like
 // `p = NULL; ...; for (p = input; *p; p++)`.
@@ -543,7 +676,7 @@ func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db
 		if n.Kind != "stmt" || n.IsControl || n.Stmt.Text() == "" {
 			continue
 		}
-		if reassigns(n.Stmt.Text(), c.Target.Variable) {
+		if statementReassigns(n.Stmt, c.Target.Variable) {
 			killIDs[n.ID] = true
 		}
 	}
@@ -561,25 +694,20 @@ func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db
 	delete(killIDs, derefNode.ID)
 
 	reached := false
+	unresolved := false
 	var reachedSrc eventLoc
-	var viaCfg bool
 	for i, s := range nulls {
 		if srcNodes[i] == nil {
-			// This source does not resolve to a CFG node (e.g. it sits in a
-			// macro or declaration the CFG does not model). Fall back to the
-			// source-order heuristic for it rather than dropping the source
-			// (a dropped source could wrongly REFUTE the claim).
-			if reachesBySourceOrder(s, derefLoc, killNodesLocs(cfg, c.Target.Variable)) {
-				reached = true
-				reachedSrc = s
-				break
-			}
+			// The CFG cannot localize this source (e.g. a macro/declaration).
+			// Do not fall back to a source-order heuristic: an unverified kill
+			// could wrongly REFUTE a live null path. If no resolved source
+			// reaches the dereference, the check must degrade to UNKNOWN.
+			unresolved = true
 			continue
 		}
 		if cfg.ReachesAvoiding(srcNodes[i].ID, killIDs, derefNode.ID) {
 			reached = true
 			reachedSrc = s
-			viaCfg = true
 			break
 		}
 	}
@@ -593,17 +721,18 @@ func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db
 	devHolds := reached
 
 	if devHolds {
-		method := "source-order fallback"
-		if viaCfg {
-			method = "CFG path check"
-		}
 		if c.Stance == StanceDefectAbsent {
 			res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckFail,
-				Reason: fmt.Sprintf("a NULL source at line %d reaches the dereference at line %d (%s), so the dismissal is overturned — the defect path is live", reachedSrc.line, c.Target.Line, method)})
+				Reason: fmt.Sprintf("a NULL source at line %d reaches the dereference at line %d (CFG path check), so the dismissal is overturned — the defect path is live", reachedSrc.line, c.Target.Line)})
 			return
 		}
 		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckPass,
-			Reason: fmt.Sprintf("NULL source at line %d reaches the dereference at line %d (%s: no kill intervenes on that path)", reachedSrc.line, c.Target.Line, method)})
+			Reason: fmt.Sprintf("NULL source at line %d reaches the dereference at line %d (CFG path check: no kill intervenes on that path)", reachedSrc.line, c.Target.Line)})
+		return
+	}
+	if unresolved {
+		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckUnknown,
+			Reason: fmt.Sprintf("at least one NULL source could not be resolved to a CFG node, so the path-sensitive check cannot prove that no source reaches the dereference at line %d", c.Target.Line)})
 		return
 	}
 	if c.Stance == StanceDefectAbsent {
@@ -643,39 +772,76 @@ func derefStmtNode(cfg *graph.StmtCFG, deref eventLoc) *graph.StmtNode {
 	return n
 }
 
-// killNodesLocs returns the source positions of the statement nodes that
-// reassign a non-null value to the variable (the kill set, as locations).
-// Control headers are excluded for the same reason as in the path-sensitive
-// kill set: their text spans the whole block.
-func killNodesLocs(cfg *graph.StmtCFG, variable string) []eventLoc {
-	var kills []eventLoc
-	for _, n := range cfg.Nodes {
-		if n.Kind != "stmt" || n.IsControl || n.Stmt.Text() == "" {
-			continue
-		}
-		if reassigns(n.Stmt.Text(), variable) {
-			kills = append(kills, eventLoc{line: n.StartLine, column: n.StartColumn})
+// controlCondition returns the condition expression of a control header, or
+// the zero Node when the header has no condition (for(;;), switch, ...).
+func controlCondition(stmt parser.Node) parser.Node {
+	switch stmt.Kind() {
+	case "if_statement", "while_statement", "for_statement", "do_statement":
+		if cond := stmt.ChildByFieldName("condition"); cond != nil {
+			return *cond
 		}
 	}
-	return kills
+	return parser.Node{}
 }
 
-// reachesBySourceOrder is the legacy heuristic: a null source reaches the deref
-// when no kill position sits strictly between them in source order. It
-// over-refutes conditional kills (the kill in an if-branch is treated as
-// certain) — kept only as the fallback for sources the CFG cannot localize.
-func reachesBySourceOrder(s, derefLoc eventLoc, kills []eventLoc) bool {
-	for _, k := range kills {
-		if afterLoc(k, s) && !afterLoc(k, derefLoc) {
-			return false
+// guardBranchProtects verifies that the cited null guard both dominates the
+// sink and places the sink on the branch where the variable is non-null. The
+// parser's structured guard analysis (GuardedNonnullVars / NullCheckedVars)
+// supplies the branch polarity; cfg.Reaches/ReachesAvoiding supplies control
+// flow. A guard that merely appears before the sink no longer counts.
+func guardBranchProtects(cfg *graph.StmtCFG, guard, sink *graph.StmtNode, cond parser.Node, variable string) (bool, string) {
+	safeTrue := containsString(parser.GuardedNonnullVars(cond), variable)
+	safeFalse := containsString(parser.NullCheckedVars(cond), variable)
+	if safeTrue == safeFalse {
+		return false, "the condition is not a branch-specific null guard on the variable"
+	}
+	if cfg.ReachesAvoiding(cfg.Entry, map[int]bool{guard.ID: true}, sink.ID) {
+		return false, "a path reaches the sink without passing through the guard"
+	}
+	safeSuccs, unsafeSuccs := guard.TrueSuccs, guard.FalseSuccs
+	if safeFalse {
+		safeSuccs, unsafeSuccs = guard.FalseSuccs, guard.TrueSuccs
+	}
+	if !anyReach(cfg, safeSuccs, sink.ID) {
+		return false, "the null-safe branch does not reach the sink"
+	}
+	if anyReach(cfg, unsafeSuccs, sink.ID) {
+		return false, "the null-unsafe branch also reaches the sink"
+	}
+	return true, ""
+}
+
+func anyReach(cfg *graph.StmtCFG, starts []int, target int) bool {
+	for _, start := range starts {
+		if cfg.Reaches(start, target) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
-// afterLoc reports whether a is after b in source order (line, then column).
-func afterLoc(a, b eventLoc) bool {
-	return a.line > b.line || (a.line == b.line && a.column > b.column)
+func containsIdentifier(n parser.Node, name string) bool {
+	if n.Kind() == "" {
+		return false
+	}
+	if n.Kind() == "identifier" && n.Text() == name {
+		return true
+	}
+	for _, child := range n.NamedChildren() {
+		if containsIdentifier(child, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsString(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }
 
 // eventLoc is one security_event resolved to its source line/column for a
@@ -747,62 +913,65 @@ func eventVariable(properties string) string {
 	return p.Variable
 }
 
-// reassigns reports whether a statement assigns a NON-null value to the variable
-// (v = x, v += x, v++, ...) — the null-kill condition. It excludes the null
-// source itself (v = NULL / 0 / nil / nullptr), the comparison v == x, and a
-// pointer declaration / store through v (int *v = NULL, *v = x, v.member).
-func reassigns(stmt, v string) bool {
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(v) + `\s*(\+\+|--|\+=|-=|\*=|/=|%=|<<=|>>=|&=|\|=|\^=|=)`)
-	loc := re.FindStringIndex(stmt)
-	if loc == nil {
-		return false
+// statementReassigns reports whether a CFG statement assigns a NON-null value
+// to the variable (v = x, v += x, v++, ...) — the null-kill condition. It walks
+// the parser AST instead of regexing the statement text, so comments/strings
+// and store-through (`*p = x`, `p->f = x`) or comparisons cannot be mistaken
+// for a kill. A `v = NULL/0/(void*)0` assignment is a null source, not a kill.
+func statementReassigns(stmt parser.Node, variable string) bool {
+	for _, assign := range stmt.FindAll("assignment_expression") {
+		lhs, rhs, ok := assign.AssignParts()
+		if !ok || lhs.Kind() != "identifier" || lhs.Text() != variable {
+			continue
+		}
+		if parser.AssignmentOperator(assign) == "=" && parser.IsNullLiteral(rhs) {
+			continue
+		}
+		return true
 	}
-	if loc[0] > 0 {
-		switch stmt[loc[0]-1] {
-		case '*', '&', '.', '>':
-			return false // pointer declaration / store-through / member
+	for _, update := range stmt.FindAll("update_expression") {
+		for _, c := range update.NamedChildren() {
+			if c.Kind() == "identifier" && c.Text() == variable {
+				return true
+			}
 		}
 	}
-	op := re.FindStringSubmatch(stmt)[1]
-	if op == "=" && loc[1] < len(stmt) && stmt[loc[1]] == '=' {
-		return false // == comparison
+	return false
+}
+
+// parseFunction parses file and returns the function_definition at fn's start
+// line. Callers own the returned tree and must Release it.
+func (v *Verifier) parseFunction(file *db.File, fn *db.Function) (*parser.Tree, parser.Node, error) {
+	src, err := readFile(file.Path, v.roots...)
+	if err != nil {
+		return nil, parser.Node{}, err
 	}
-	if op == "=" {
-		rhs := strings.TrimSpace(stmt[loc[1]:])
-		if i := strings.IndexAny(rhs, ";,)"); i >= 0 {
-			rhs = rhs[:i]
-		}
-		rhs = strings.TrimSpace(rhs)
-		if rhs == "NULL" || rhs == "0" || rhs == "nil" || rhs == "nullptr" {
-			return false // a null assignment is a source, not a kill
+	tree, err := parser.NewParser().ParseCached(src, file.Path)
+	if err != nil {
+		return nil, parser.Node{}, err
+	}
+	for _, def := range tree.RootNode().FindAll("function_definition") {
+		if def.StartLine() == fn.StartLine {
+			return tree, def, nil
 		}
 	}
-	return true
+	tree.Release()
+	return nil, parser.Node{}, fmt.Errorf("function_definition not found at line %d", fn.StartLine)
 }
 
 // buildCFG parses the function's source and builds its statement-level CFG,
 // reusing the graph engine rather than re-deriving control flow.
 func (v *Verifier) buildCFG(file *db.File, fn *db.Function) (*graph.StmtCFG, error) {
-	src, err := readFile(file.Path, v.roots...)
-	if err != nil {
-		return nil, err
-	}
-	tree, err := parser.NewParser().ParseCached(src, file.Path)
+	tree, def, err := v.parseFunction(file, fn)
 	if err != nil {
 		return nil, err
 	}
 	defer tree.Release()
-	for _, def := range tree.RootNode().FindAll("function_definition") {
-		if def.StartLine() != fn.StartLine {
-			continue
-		}
-		body := def.FindFirst("compound_statement")
-		if body == nil {
-			continue
-		}
-		return graph.BuildStmtCFG(*body, def.EndLine()), nil
+	body := def.FindFirst("compound_statement")
+	if body == nil {
+		return nil, fmt.Errorf("function_definition has no compound body")
 	}
-	return nil, fmt.Errorf("function_definition not found at line %d", fn.StartLine)
+	return graph.BuildStmtCFG(*body, def.EndLine()), nil
 }
 
 // findControlNode returns the condition header (if/while/for) at line, falling
@@ -825,9 +994,21 @@ func findControlNode(cfg *graph.StmtCFG, line int) *graph.StmtNode {
 // constraintKinds are the check kinds that exercise a real program-constraint
 // verification (issue §6.2 CONSTRAINT_CHECKED), as opposed to fact lookups.
 var constraintKinds = map[string]bool{
-	"constraint":        true, // buffer-overflow constant-index vs capacity
-	"guard_dominance":   true, // CFG dominance of a cited guard
-	"null_reachability": true, // CFG path-sensitive null-source reachability
+	"constraint":               true, // buffer-overflow/out-of-bounds constant-index vs capacity
+	"guard_dominance":          true, // CFG guard dominance + null-safe branch polarity
+	"null_reachability":        true, // CFG path-sensitive null-source reachability
+	"divide_by_zero":           true, // cross-assignment range interval for the divisor
+	"lifetime_reachability":    true, // CFG free/use and free/free reachability
+	"deadlock_cycle":           true, // persisted LOCK_ORDER cycle
+	"format_string_arg":        true, // non-literal format argument at the target call
+	"hardcoded_secret_literal": true, // claimed secret literal exists at target line
+	"stack_escape_source":      true, // address of a caller-frame local escapes
+	"invalid_free_call":        true, // deallocator argument resolves to the claimed non-heap base
+	"path_traversal_arg":       true, // path argument / chmod mode witness
+	"race_shared_access":       true, // GLOBAL_ACCESS supports a shared-data race
+	"event_expression":         true, // event expression witness exists in the parser AST
+	"leak_path":                true, // allocation/acquire reaches exit without a release
+	"uninit_use":               true, // stack use path avoids initialization / parser use witness
 }
 
 // checkDismissalBasis guards against a VACUOUS dismissal: a defect_absent claim
@@ -920,22 +1101,6 @@ func functionNames(funcs []*db.Function) string {
 	return strings.Join(names, ", ")
 }
 
-// isNullGuard reports whether a source line looks like a null check on the
-// variable: `if (p == NULL)`, `if (NULL == p)`, `if (p == 0)`, or `if (!p)`.
-// This is a P0 lexical heuristic, not a dominance proof — it only confirms the
-// cited line really holds a guard; checkCounterevidence separately requires the
-// guard to sit before the sink. Full guard-dominance analysis is P1.
-func isNullGuard(line, variable string) bool {
-	line = strings.TrimSpace(line)
-	if !strings.Contains(line, variable) {
-		return false
-	}
-	return strings.Contains(line, "NULL") ||
-		strings.Contains(line, "== 0") ||
-		strings.Contains(line, "==0") ||
-		strings.Contains(line, "!"+variable)
-}
-
 // readFile reads a file by absolute path, falling back to joining the path
 // against each root for a claim that carried a relative spelling.
 func readFile(path string, roots ...string) ([]byte, error) {
@@ -953,22 +1118,96 @@ func readFile(path string, roots ...string) ([]byte, error) {
 	return nil, fmt.Errorf("no readable file at %q", path)
 }
 
-// functionSource returns the raw source text of the function's span (clamped to
-// the file). It is the authoritative source for a function-local variable, which
-// the indexer no longer persists.
-func (v *Verifier) functionSource(file *db.File, fn *db.Function) (string, error) {
-	data, err := readFile(file.Path, v.roots...)
+// functionVariableType resolves a parameter/local declaration of name from the
+// parser AST. arrayIsPointer is true for a parameter (array parameters decay to
+// pointers) and false for a local declaration (a local array is not a pointer).
+func (v *Verifier) functionVariableType(file *db.File, fn *db.Function, name string) (found, pointer bool, err error) {
+	tree, def, err := v.parseFunction(file, fn)
 	if err != nil {
-		return "", err
+		return false, false, err
 	}
-	lines := strings.Split(string(data), "\n")
-	if fn.StartLine <= 0 || fn.EndLine < fn.StartLine || fn.EndLine > len(lines) {
-		return "", fmt.Errorf("function span %d..%d outside file of %d lines", fn.StartLine, fn.EndLine, len(lines))
+	defer tree.Release()
+
+	for _, fd := range def.FindAll("function_declarator") {
+		params := fd.ChildByFieldName("parameters")
+		if params == nil {
+			continue
+		}
+		for _, p := range params.NamedChildren() {
+			if p.Kind() != "parameter_declaration" {
+				continue
+			}
+			pd := p.ChildByFieldName("declarator")
+			if pd == nil {
+				continue
+			}
+			if f, ptr := declaratorNameAndPointer(*pd, name, true); f {
+				return true, ptr, nil
+			}
+		}
+		break
 	}
-	return strings.Join(lines[fn.StartLine-1:fn.EndLine], "\n"), nil
+	body := def.ChildByFieldName("body")
+	if body == nil {
+		return false, false, nil
+	}
+	for _, decl := range body.FindAll("declaration") {
+		for _, child := range decl.NamedChildren() {
+			if isDeclarationTypeKind(child.Kind()) {
+				continue
+			}
+			if f, ptr := declaratorNameAndPointer(child, name, false); f {
+				return true, ptr, nil
+			}
+		}
+	}
+	return false, false, nil
 }
 
-var identifierRe = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]*\b`)
+func declaratorNameAndPointer(n parser.Node, name string, arrayIsPointer bool) (found, pointer bool) {
+	switch n.Kind() {
+	case "identifier", "field_identifier":
+		return n.Text() == name, false
+	case "pointer_declarator":
+		for _, c := range n.NamedChildren() {
+			if f, _ := declaratorNameAndPointer(c, name, arrayIsPointer); f {
+				return true, true
+			}
+		}
+	case "array_declarator":
+		for _, c := range n.NamedChildren() {
+			if f, ptr := declaratorNameAndPointer(c, name, arrayIsPointer); f {
+				return true, ptr || arrayIsPointer
+			}
+		}
+	case "init_declarator":
+		if d := n.ChildByFieldName("declarator"); d != nil {
+			return declaratorNameAndPointer(*d, name, arrayIsPointer)
+		}
+	case "function_declarator":
+		if d := n.ChildByFieldName("declarator"); d != nil {
+			return declaratorNameAndPointer(*d, name, arrayIsPointer)
+		}
+	case "parenthesized_declarator":
+		for _, c := range n.NamedChildren() {
+			if f, ptr := declaratorNameAndPointer(c, name, arrayIsPointer); f {
+				return true, ptr
+			}
+		}
+	}
+	return false, false
+}
+
+func isDeclarationTypeKind(kind string) bool {
+	switch kind {
+	case "primitive_type", "sized_type_specifier", "type_identifier",
+		"struct_specifier", "union_specifier", "enum_specifier",
+		"storage_class_specifier", "type_qualifier", "attribute_specifier",
+		"attribute_declaration", "comment":
+		return true
+	}
+	return false
+}
 
 var simpleIdentifierRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -976,23 +1215,6 @@ var simpleIdentifierRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // as opposed to a sink expression (`memcpy(...)`, `arr[i]`).
 func simpleIdentifier(s string) bool {
 	return simpleIdentifierRe.MatchString(s)
-}
-
-// identifierWord reports whether name appears as a whole C identifier in src.
-func identifierWord(src, name string) bool {
-	for _, m := range identifierRe.FindAllString(src, -1) {
-		if m == name {
-			return true
-		}
-	}
-	return false
-}
-
-// pointerLike reports whether src uses name in a pointer form: a declaration
-// (`int *name`, `int * name`), a dereference (`*name`), or a member access
-// (`name->`). It is a lexical, best-effort pointer-ness signal.
-func pointerLike(src, name string) bool {
-	return strings.Contains(src, "*"+name) || strings.Contains(src, name+"->")
 }
 
 func constantInt(s string) (int64, bool) {
@@ -1012,14 +1234,6 @@ func splitProvenance(p string) (file string, line int, ok bool) {
 		return "", 0, false
 	}
 	return p[:i], n, true
-}
-
-func arrayCapacity(line string) (int64, bool) {
-	m := arrayIndexRe.FindStringSubmatch(line)
-	if len(m) != 2 {
-		return 0, false
-	}
-	return constantInt(m[1])
 }
 
 func sha256Hex(data []byte) string {

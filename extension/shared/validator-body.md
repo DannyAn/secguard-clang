@@ -59,18 +59,30 @@ Never run a whole-repo Grep. Report `repo_greps: 0`.
 ## Machine claim check
 
 When the decisive premise is machine-checkable — a null guard protecting the
-sink, a NULL source reaching (or not reaching) the dereference, a definite
-free/lifetime, a constant index vs a declared capacity — submit a structured
-Claim to the Independent Verification Kernel before settling: on OpenCode call
-`secguard_verify` with `claims` as a JSON **string** (stringify the claim array;
-the MCP argument type is a string) and `db_path`; on shell use
+sink, a NULL source reaching (or not reaching) the dereference, a constant index
+vs a declared capacity for buffer-overflow/out-of-bounds, or a divide-by-zero
+divisor whose interval the pipeline range engine can settle — submit a
+structured Claim to the Independent Verification Kernel before settling: on
+OpenCode call `secguard_verify` with `claims` as a JSON **string** (stringify
+the claim array; the MCP argument type is a string) and `db_path`; on shell use
 `secguard verify --claim <file> --db <abs db>` (write the claim JSON with the
 Write tool first, never a heredoc). Claim shape:
 
 `[{"claim_id":"<unique>","finding_id":<id>,"vuln_type":"<type>",
 "stance":"defect_present|defect_absent","target":{"file":"<abs path>",
 "function":"<fn>","line":<n>,"variable":"<v>","statement":"<the sink line>"},
-"counterevidence":[{"kind":"guard","file":"<abs path>","line":<n>,"variable":"<v>"}]}]`
+"counterevidence":[{"kind":"guard","file":"<abs path>","line":<n>,"variable":"<v>"}],
+"program_entities":[{"kind":"function|variable|event|graph_edge","id":<n>,"name":"<name>"}],
+"supporting_evidence":[{"kind":"verdict_fact|graph_edge|macro|field|global_array","ref":"<ref>","provenance":"<file:line>"}]}]`
+
+Provenance is bound to authoritative facts: a `verdict_fact` ref must match the
+`finding_id`'s persisted auto-confirm facts and the finding's file/line must
+match the target; a `graph_edge` ref is `edge_type:id` (or numeric id) and must
+exist in the SGRE graph; `macro`/`field`/`global_array` refs must resolve in the
+source/index. A fabricated ref or entity fails. The verifier also binds every
+registered type to its detector seed event at the target line; UAF/double-free
+additionally require a kill-free CFG path from the release. Do not invent IDs/refs
+you have not seen; omit optional refs when you cannot bind them.
 
 Rules: (1) `stance` encodes YOUR position; (2) read results by
 `finding_direction` (`supports_finding` / `against_finding` / `inconclusive`),

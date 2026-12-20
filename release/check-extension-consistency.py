@@ -538,6 +538,65 @@ def check_validation_policy():
     print("  validation policy: full coverage by default, parallel slices, no user-selected 40-row budget")
 
 
+
+def check_verifier_coverage():
+    """Guard the #375 verifier improvements: AST/CFG facts instead of text
+    heuristics, the expanded constraint kinds, and authoritative fact binding."""
+    root = os.path.dirname(RELEASE)
+    with open(os.path.join(root, "sgre", "internal", "verify", "verifier.go"), encoding="utf-8") as f:
+        verifier = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "facts.go"), encoding="utf-8") as f:
+        facts = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "seed_event.go"), encoding="utf-8") as f:
+        seed_event = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "lifetime.go"), encoding="utf-8") as f:
+        lifetime = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "deadlock.go"), encoding="utf-8") as f:
+        deadlock = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "format_string.go"), encoding="utf-8") as f:
+        format_string = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "hardcoded_secret.go"), encoding="utf-8") as f:
+        hardcoded_secret = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "stack_escape.go"), encoding="utf-8") as f:
+        stack_escape = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "invalid_free.go"), encoding="utf-8") as f:
+        invalid_free = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "path_traversal.go"), encoding="utf-8") as f:
+        path_traversal = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "race.go"), encoding="utf-8") as f:
+        race = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "expression_witness.go"), encoding="utf-8") as f:
+        expression_witness = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "leak.go"), encoding="utf-8") as f:
+        leak = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "uninit.go"), encoding="utf-8") as f:
+        uninit = f.read()
+    for forbidden in ("func isNullGuard", "func pointerLike", "func reachesBySourceOrder", "func reassigns(", "func arrayCapacity(", "func identifierWord", "func functionSource", "arrayIndexRe"):
+        if forbidden in verifier:
+            fail(f"verifier.go: text-heuristic function {forbidden!r} regressed (issue #375)")
+    for required in ("functionVariableType", "guardBranchProtects", "statementReassigns",
+                     "checkDivideByZero", "arrayCapacityForTarget", "planner.RangeAt", "out-of-bounds",
+                     "checkSeedEvent", "seed_event", "checkLifetimeReachability", "lifetime_reachability",
+                     "checkDeadlockCycle", "deadlock_cycle", "checkFormatString", "format_string_arg",
+                     "checkHardcodedSecret", "hardcoded_secret_literal",
+                     "checkStackAddressEscape", "stack_escape_source",
+                     "checkInvalidFree", "invalid_free_call",
+                     "checkPathTraversal", "path_traversal_arg",
+                     "checkRaceSharedAccess", "race_shared_access",
+                     "checkEventExpression", "event_expression", "checkLeakPath", "leak_path",
+                     "checkUninitUse", "uninit_use"):
+        if required not in verifier + seed_event + lifetime + deadlock + format_string + hardcoded_secret + stack_escape + invalid_free + path_traversal + race + expression_witness + leak + uninit:
+            fail(f"verifier: missing #375 verifier capability {required!r}")
+    for required in ("bindVerdictFact", "bindGraphEdge", "bindProgramEntity", "evidence_fact"):
+        if required not in facts:
+            fail(f"facts.go: missing #375 authoritative-fact binding {required!r}")
+    verify_tool = read("opencode/tools/secguard_verify.ts")
+    validator = read("shared/validator-body.md")
+    for required in ("program_entities", "supporting_evidence", "edge_type:id"):
+        if required not in verify_tool or required not in validator:
+            fail(f"#375 AI claim contract missing {required!r} in secguard_verify.ts or validator-body.md")
+    print("  verifier coverage: AST/CFG heuristics, OOB+divide constraints, authoritative provenance binding")
+
 def check_tool_arg_passing():
     """Guard the Bun.$ pre-joined-flag bug class.
 
@@ -694,6 +753,7 @@ def main():
     check_plugin_packaging()
     check_no_global_secguard_install()
     check_validation_policy()
+    check_verifier_coverage()
     check_hint_tokens()
     check_ci_templates()
     check_writeback_contract()

@@ -54,6 +54,12 @@ amd64/arm64）。定制版（claude-cac / opencode-nga）另带 `codeagent-exten
 - **DSH**：preset 内做全量独立验证（本轮尚未并行化 DSH 的 validator 子代理）。
 - 最终 `--output-mode strict` 只导出 validation-confirmed；rejected/deferred 在
   `validation` 计数与最终报告观察项中显式呈现。
+- 机器约束覆盖（#375）：null guard 支配与安全分支极性、path-sensitive null 可达性、
+  buffer/out-of-bounds 常量边界、divide-by-zero 的区间分析、use-after-free/double-free 的
+  free/use 与 free/free CFG 可达性、deadlock 的 LOCK_ORDER 环、format-string 的非字面量
+  格式参数、hardcoded-secret 的字面量；provenance 绑定到持久化 verdict facts / SGRE graph /
+  macro / field / global_array。所有 32 个注册类型现在都有独立 verifier 检查；无法独立重算的事件类别回退到
+  target line 的 detector seed event 绑定。
 
 ## 校验
 
