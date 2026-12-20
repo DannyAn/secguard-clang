@@ -107,11 +107,13 @@ func runReportListAutoConfirmed(ctx context.Context, store db.Store, remaining [
 // --list-validation emits every confirmed finding — machine auto-confirmed AND
 // AI triage-confirmed — that has no independent validation verdict yet, as a
 // JSON list for the final validation stage ("AI 研判兜底"). Rows are ordered by
-// severity (critical→high→medium→low, then id) so a limited listing is the
-// highest-risk batch for the bounded Step 5.5 selection. Each row carries
-// severity as part of the location identity. Unlike
-// --list-auto-confirmed (bounded to the machine subset for the Step 5.5 premise
-// re-review), this is the full final-validation selection set.
+// severity (critical→high→medium→low, then id). --include-validated returns the
+// full confirmed set instead, which is the stable selection parallel validators
+// page through by offset; without it the selection shrinks as validators write,
+// so offset pages would overlap or skip rows. Every row carries severity as part
+// of the location identity. Unlike --list-auto-confirmed (bounded to the machine
+// subset for the Step 5.5 premise re-review), this is the full final-validation
+// selection set.
 //
 // Independence is STRUCTURAL, not just prompt-level: every entry carries ONLY
 // the location identity (file/line/function/variable/origin) + the RAW
@@ -130,7 +132,12 @@ func runReportListValidation(ctx context.Context, store db.Store, remaining []st
 	if limit < 0 {
 		limit = 0
 	}
-	findings, err := store.ListConfirmedForValidation(ctx, scanID, limit)
+	offset := parseIntFlag(remaining, "offset")
+	if offset < 0 {
+		offset = 0
+	}
+	includeValidated := hasFlag(remaining, "include-validated")
+	findings, total, err := store.ListConfirmedForValidation(ctx, scanID, limit, offset, includeValidated)
 	if err != nil {
 		WriteErrorJSON(fmt.Sprintf("failed to list findings for validation: %v", err))
 		return 1
@@ -152,7 +159,14 @@ func runReportListValidation(ctx context.Context, store db.Store, remaining []st
 		}
 		out = append(out, entry)
 	}
-	_ = WriteJSON(map[string]interface{}{"findings": out, "count": len(out)})
+	_ = WriteJSON(map[string]interface{}{
+		"findings":          out,
+		"count":             len(out),
+		"total":             total,
+		"offset":            offset,
+		"limit":             limit,
+		"include_validated": includeValidated,
+	})
 	return 0
 }
 
