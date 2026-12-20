@@ -153,6 +153,7 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkHardcodedSecret(ctx, c, file, fn, &res)
 	v.checkStackAddressEscape(ctx, c, file, fn, &res)
 	v.checkInvalidFree(ctx, c, file, fn, &res)
+	v.checkPathTraversal(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
 	v.checkDivideByZero(ctx, c, file, fn, &res)
 	v.checkDismissalBasis(c, &res)
@@ -999,6 +1000,7 @@ var constraintKinds = map[string]bool{
 	"hardcoded_secret_literal": true, // claimed secret literal exists at target line
 	"stack_escape_source":      true, // address of a caller-frame local escapes
 	"invalid_free_call":        true, // deallocator argument resolves to the claimed non-heap base
+	"path_traversal_arg":       true, // path argument / chmod mode witness
 }
 
 // checkDismissalBasis guards against a VACUOUS dismissal: a defect_absent claim

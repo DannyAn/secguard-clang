@@ -561,6 +561,8 @@ def check_verifier_coverage():
         stack_escape = f.read()
     with open(os.path.join(root, "sgre", "internal", "verify", "invalid_free.go"), encoding="utf-8") as f:
         invalid_free = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "path_traversal.go"), encoding="utf-8") as f:
+        path_traversal = f.read()
     for forbidden in ("func isNullGuard", "func pointerLike", "func reachesBySourceOrder", "func reassigns(", "func arrayCapacity(", "func identifierWord", "func functionSource", "arrayIndexRe"):
         if forbidden in verifier:
             fail(f"verifier.go: text-heuristic function {forbidden!r} regressed (issue #375)")
@@ -570,8 +572,9 @@ def check_verifier_coverage():
                      "checkDeadlockCycle", "deadlock_cycle", "checkFormatString", "format_string_arg",
                      "checkHardcodedSecret", "hardcoded_secret_literal",
                      "checkStackAddressEscape", "stack_escape_source",
-                     "checkInvalidFree", "invalid_free_call"):
-        if required not in verifier + seed_event + lifetime + deadlock + format_string + hardcoded_secret + stack_escape + invalid_free:
+                     "checkInvalidFree", "invalid_free_call",
+                     "checkPathTraversal", "path_traversal_arg"):
+        if required not in verifier + seed_event + lifetime + deadlock + format_string + hardcoded_secret + stack_escape + invalid_free + path_traversal:
             fail(f"verifier: missing #375 verifier capability {required!r}")
     for required in ("bindVerdictFact", "bindGraphEdge", "bindProgramEntity", "evidence_fact"):
         if required not in facts:

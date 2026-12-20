@@ -24,6 +24,7 @@ var constraintCoveredTypes = map[string]bool{
 	"hardcoded-secret":     true,
 	"stack-address-escape": true,
 	"invalid-free":         true,
+	"path-traversal":       true,
 }
 
 // variableCentricTypes are the types whose claimed target variable is a C
