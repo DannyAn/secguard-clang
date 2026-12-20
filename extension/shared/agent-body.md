@@ -471,10 +471,12 @@ budget your effort, not to pre-judge the answer:
   `subject@<name>` = implicit-contract's struct parameter or
   sizeof-misuse's operand, `count-field@<field>` = the field gating the
   pointer use, `evidence-kind@<kind>` = where the nullable treatment is
-  proven (self/caller), `self-guard@N` = the field IS null-checked at line N
-  but the deref sits outside that guard (the scope gap is the defect),
-  `cond@<callee>` = double-free's conditional
-  first-release helper — its body decides the verdict)), so
+  proven (`sibling` is kept only together with this function's own guard;
+  sibling-only, `self`, and `sibling-weak` are pre-dismissed), `self-guard@N`
+  = the field IS null-checked at line N but the deref sits outside that guard
+  (the scope gap is the defect), `cond@<callee>` = double-free's first-release
+  helper — conditional only when `may-free` is present; its body decides the
+  verdict)), so
   you confirm or dismiss from the table
   itself (statement matches the evidence → confirmed; it is guarded/different →
   dismiss). Do NOT open the source file and do NOT open the `Evidence` candidate
@@ -640,10 +642,10 @@ finding was already persisted (e.g. this chunk is a retry) and was updated, not
 that a second finding exists. A `failed_count > 0` / `status: "partial"` means some
 findings did NOT land: read `failed_details`/`errors`, fix the call (usually a
 missing `scan_id`/`output_dir`), and write that chunk again. (The single-finding
-`--write` mode and the MCP `secguard_report` tool use `per_finding_action` /
-`per_finding_warning` instead; you use the batch path, so go by `failed_count` +
-`errors`.) Never re-run a write to "verify" — the write is idempotent; re-running
-never duplicates but wastes a turn.
+`--write` mode uses `per_finding_action` / `per_finding_warning`; the batch path,
+including the MCP `secguard_report` tool, returns `per_finding_warnings`. Use
+`failed_count` + `errors` for dropped rows.) Never re-run a write to "verify" —
+the write is idempotent; re-running never duplicates but wastes a turn.
 
 ## Fix Strategy (the `fix_strategy` field)
 

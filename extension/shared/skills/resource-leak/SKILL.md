@@ -18,8 +18,9 @@ A resource-leak candidate has:
 - **definite** / **conditional**: the CFG reachability verdict — `definite` =
   the closed-world analysis found no MODELED release/escape/transfer on any
   path from the acquire to function exit (an unmodeled callee may still
-  release or transfer the handle); `conditional` = released on some paths,
-  trace each error/early-return path for a missing close/release
+  release or transfer the handle); `conditional` = released on some paths, or a
+  lock/global/static handle that is deliberately held as a safe-hold — trace each
+  error/early-return path for a missing close/release
 - **call_path**: The function is reachable from an entry point
 
 Released acquires never reach you: the pipeline's ReleaseFilter drops a
@@ -36,7 +37,7 @@ whenever `transfer-unknown@` names an unmodeled call that received the handle.
 |-------|---------|-------------|
 | `acquire@N` | the acquisition site line | where the ownership starts |
 | `leak@definite` | the closed-world analysis found no MODELED release/escape/transfer on ANY path — an unmodeled callee may still release/transfer | NOT a machine proof: judge the `transfer-unknown@` calls before confirming |
-| `leak@conditional` | a release channel exists but the CFG proved a leak path bypasses it | trace that error/early-return path against `free@N,M` |
+| `leak@conditional` | a release channel exists but the CFG proved a leak path bypasses it, OR this is a safe-hold (lock acquire / global or static handle) that the detector refuses to mark definite | trace the error/early-return path against `free@N,M`; for a lock/global/static handle do not confirm from the absence of an in-function release |
 | `transfer-unknown@<api>:<line>` | an UNMODELED call received the handle as an argument but is neither a recognized release nor a recognized transfer | it MAY take ownership — open the Code Context and judge that call's contract, never confirm from `leak@definite` alone |
 | `escape@none` | no MODELED ownership-transfer channel exists in the function | NOT "proven no transfer" — an unmodeled callee may still take ownership (see `transfer-unknown@`) |
 | `escape@return` | the handle is returned to the caller somewhere | the leak path must be a NON-returning path — find it |
@@ -56,17 +57,17 @@ callee took ownership.
 - `open()`, `fopen()`, `socket()`, `accept()`, `dup()`, `epoll_create()`, `eventfd()`, `signalfd()`, `timerfd()`, `mkstemp()` → resource acquired
 - Lock/semaphore acquirers and initializers (`pthread_mutex_lock`, `pthread_rwlock_init`, `acquire(...)`) → resource acquired
 - Out-parameter factories write the handle through an address-of argument (`sqlite3_open(path, &db)`, `fopen_s(&f, ...)`) → resource acquired
-- `close()`, `fclose()`, `unlock`, `release`, `destroy`, `disconnect`, `join`, `deinit` → resource released
+- Recognized releases: exact names `close`/`fclose`/`pclose`/`closedir`/`closesocket`/`close_range`/`munmap`/`pthread_join`/`thrd_join` and the mutex/rwlock/cond/sem destroy functions, plus wrapper names ending in `_close`/`_fclose`/`_munmap`/`_unlock`/`_release`/`_disconnect`/`_deinit` or containing `thread_join`/`mutex_destroy`/`sem_destroy`/`cond_destroy`/`rwlock_destroy`. Bare `release()`/`destroy()`/`disconnect()`/`join()`/`deinit()` are NOT recognized
 - `connect()` is **not** an acquirer: it returns a status code, not a new handle
 - Missing release in error-handling paths (early return, goto cleanup)
 
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -75,7 +76,7 @@ the embedded section and the indexed lookup.
 
 | Condition | Classification |
 |-----------|---------------|
-| Acquired + no MODELED release on any path AND no `transfer-unknown@` | **confirmed** |
+| Acquired + no MODELED release on any path AND no `transfer-unknown@` | **confirmed** — except a lock acquire or a global/static handle, which the detector keeps conditional as a safe-hold (a sibling unlock / process teardown may release it) |
 | `transfer-unknown@<api>:<line>` present: an unmodeled call received the handle | open the Code Context (it covers those lines) and judge the callee's contract — a wrapper that closes/stores the handle → **false-positive**; a call that merely uses the handle without releasing it → **confirmed**. Never confirm from `leak@definite` alone when `transfer-unknown@` is present |
 | Acquired + released on the success path only, leaked on an error return | **confirmed** (error path leak) |
 | Released on all paths | **false-positive** |

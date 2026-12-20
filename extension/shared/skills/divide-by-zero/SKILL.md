@@ -33,9 +33,12 @@ guard in the window (any spelling, including a disjunctive
 caller-counted non-constant flow toward 0 with no guard → **confirmed**.
 
 ### Detection Logic
-1. Find all `binary_expression` nodes with `/` or `%` operator
-2. Take the right operand as the divisor
-3. Skip a non-zero numeric literal or any `sizeof(...)` (compile-time constant)
+1. Find all `binary_expression` nodes with `/` or `%` operator, plus compound
+   assignments `a /= b` / `a %= b`
+2. Take the right operand (or the assignment RHS) as the divisor
+3. Skip a non-zero numeric literal or non-zero constant symbol, any `sizeof(...)`,
+   floating-point division, and a divisor the guard/range analysis proves
+   non-zero
 4. Emit `DIVIDE_BY_ZERO` otherwise
 5. **int_min_div (CWE-190)** is a separate category: a 32-bit signed `INT_MIN`
    dividend divided by a provable `-1` divisor overflows to INT_MIN (certain
@@ -46,10 +49,10 @@ caller-counted non-constant flow toward 0 with no guard → **confirmed**.
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -119,5 +122,5 @@ if (n == 0) return; return 100 / n;
 |-------|----------|
 | Divisor attacker-controlled (argv/getenv/recv) and unguarded → reachable crash | MEDIUM |
 | Provable certain divide-by-zero (`d = 0; x / d`) | MEDIUM |
-| Auto-confirmed struct-field / global divisor (defensive-check gap) | MEDIUM |
+| Struct-field / global divisor (suspected — judge the Code Context) | MEDIUM |
 | Divisor origin unsettled | MEDIUM (dismissed) |

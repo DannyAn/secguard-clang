@@ -13,7 +13,7 @@ metadata:
 
 ### Evidence Pattern
 A sizeof-misuse candidate has:
-- **sizeof_misuse**: A `sizeof(ptr)` where `ptr` is a pointer VARIABLE (not `sizeof(*ptr)`, not `sizeof(T)`) consumed as a size argument to `malloc`/`calloc`/`realloc`/`memset`/`memcpy`/`memmove`
+- **sizeof_misuse**: A `sizeof(ptr)` where `ptr` is a pointer VARIABLE (not `sizeof(*ptr)`, not `sizeof(T)`) consumed as a size/count argument to a recognized size-taking call: `malloc`/`calloc`/`realloc`/`alloca`/`mmap`, `memset`, `memcpy`/`memmove`, `strncpy`/`strncat`, or `snprintf`
 - **call_path**: The function is reachable from an entry point
 
 ### Hint Tokens (Verdict Basis)
@@ -23,13 +23,14 @@ A sizeof-misuse candidate has:
 | `subject@<name>` | the operand `sizeof` is applied to | the category states whether the result is a pointer width instead of the pointee size |
 
 `subject@` plus the detector category is the verdict basis:
-`sizeof_pointer` on a single-level pointer is machine-confirmed; the
-ambiguous pointer-to-pointer case stays your judgment.
+BOTH categories (`sizeof_pointer`, `sizeof_pointer_ambig`) are tiered
+`suspected` — the pipeline does NOT auto-confirm either, because whether the
+object width was intended is a context question only the source can settle.
 
 ### Detection Logic
 1. Collect pointer variables (declared with `*`), counting pointer levels and the base type
 2. Find `sizeof_expression` whose operand is a bare identifier that is a pointer variable
-3. Require the sizeof to be consumed by a malloc-family / memset / memcpy-family call
+3. Require the sizeof to be consumed as an argument to one of those size-taking calls
 4. Resolve the base type through typedefs (cross-file: `typedef char *cstr_t` in a header counts) to decide the category:
    - `sizeof_pointer` — **suspected**: `sizeof(p)` on a single-level pointer `T *p` where `T` resolves to a non-pointer (`char *q`, `my_uint *p`). `sizeof(p)` is the pointer width; whether the object width was meant is a context question the pipeline does NOT auto-confirm (a Redis scan dismissed 11/11 of these).
    - `sizeof_pointer_ambig` — **suspected**: `sizeof(p)` on a pointer-to-pointer (`T **p`) or a `T *p` whose `T` resolves to a pointer typedef (`cstr_t *s`). Allocating an array of pointers legitimately uses `sizeof(p)`, so the pipeline only tiers it `suspected` and you settle confirmed/dismissed.
@@ -38,10 +39,10 @@ ambiguous pointer-to-pointer case stays your judgment.
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.

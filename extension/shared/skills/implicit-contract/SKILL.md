@@ -31,8 +31,10 @@ An implicit-contract candidate has:
 - **contract_evidence** (one of):
   - `sibling` — another function in the SAME FILE with the SAME parameter struct
     type null-checks the field (including a null check on a local derived from
-    it, `tree = resp->group_data; if (tree == NULL)`). This is the only kept
-    tier: the same-TU comparison makes the missing guard an omission;
+    it, `tree = resp->group_data; if (tree == NULL)`). This tier is only kept
+    when THIS function ALSO self-guards the field (GuardLine > 0); a sibling-only
+    reference with no self-guard is pre-dismissed by the planner (it is weak
+    evidence the field MAY be nullable, not that NULL reaches this deref);
   - `self` — only this function null-checks `obj->P` somewhere and the guard
     does not dominate the deref. This is a scope-gap hypothesis with no sibling
     reference and is pre-dismissed by the planner;
@@ -56,7 +58,7 @@ An implicit-contract candidate has:
 |-------|---------|-------------|
 | `subject@<name>` | the struct-pointer parameter the contract is about | the entity to validate |
 | `count-field@<name>` | the count/length field gating the pointer use | the contract the function actually enforces |
-| `evidence-kind@sibling` | a SAME-FILE function with the same parameter struct type null-checks the field (the kept tier) | the same-TU comparison says the field MAY be nullable; judge whether NULL can reach THIS deref — a deref inside the same if-body / `&&` chain as the sibling's test is still a false-positive |
+| `evidence-kind@sibling` | a SAME-FILE function with the same parameter struct type null-checks the field (kept ONLY when this function also self-guards; a sibling-only reference is pre-dismissed) | the same-TU comparison says the field MAY be nullable; judge whether NULL can reach THIS deref — a deref inside the same if-body / `&&` chain as the sibling's test is still a false-positive |
 | `evidence-kind@self` | only this function checks the field, and its guard does not dominate the deref | non-proving scope-gap hypothesis — pre-dismissed by the planner; if it reaches you, confirm only from a cited reachable path |
 | `evidence-kind@sibling-weak` | only ANOTHER file's function with the same parameter struct type null-checks the field | unrelated-TU evidence — pre-dismissed; never confirm on this alone |
 | `sibling-guard@<fn>:<line>` | the same-file sibling `fn` null-checks the same field at that line | read that guard and compare its condition with this deref's Code Context |
@@ -72,10 +74,12 @@ whether relying on it (without asserting the precondition) is a real gap.
 2. Find a pointer field `obj->P` that is dereferenced (directly or via a local
    `p = obj->P`).
 3. Require nullable-field evidence: a null check of the field (or a local
-   derived from it) in a same-file sibling function (kept), only in this
-   function (self, pre-dismissed), or only in another file (sibling-weak,
-   pre-dismissed). Without any evidence, the field is treated non-null by
-   convention and no candidate is emitted.
+   derived from it) in a same-file sibling function combined with this
+   function's own null check (sibling, kept); only in this function (self,
+   pre-dismissed); or only in another file (sibling-weak, pre-dismissed). A
+   sibling-only reference without the self-guard is also pre-dismissed. Without
+   any evidence, the field is treated non-null by convention and no candidate
+   is emitted.
 4. Emit one `CONTRACT_GAP` (`category: ptr_guard`) per dereference site. The
    planner filter drops a site when that null-check **dominates** it on the CFG
    (properly guarded): an early-exit guard (`if (obj->P == NULL) return;`), a
@@ -90,10 +94,10 @@ whether relying on it (without asserting the precondition) is a real gap.
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.

@@ -14,8 +14,8 @@ metadata:
 ### Evidence Pattern
 A stack-address-escape candidate has:
 - **stack_escape**: the escape site (a `return`, a store, or a `pthread_create`
-  argument) with category `return_stack_address` / `escape_via_store` /
-  `escape_via_async_arg`
+  argument) with category `return_stack_address` / `return_stack_address_opaque`
+  / `escape_via_store` / `escape_via_async_arg`
 - **declaration**: the local's declaration-line:escape-line origin
 - **call_path**: The function is reachable from an entry point
 
@@ -26,13 +26,15 @@ A stack-address-escape candidate has:
 | `object@<name>` | the non-static local whose address escapes | the dangling object; its declaration is in `origin` |
 | `static@no` | storage class is auto (a static local is exempted at the detector, so it never reaches you) | confirms the frame dies at return |
 | `escape-kind@return` | the address escapes by return | a certain dangling pointer — confirm |
+| `escape-kind@return-opaque` | the address escapes by return, but the base's declared type is an opaque typedef — the detector cannot prove it addresses this frame | judge the typedef target and `base-kind@` before confirming; a pointer/typedef_pointer base addresses the pointee, not the frame |
 | `escape-kind@store` | the address is stored into a non-local | judge whether the target outlives the frame |
 | `escape-kind@async-arg` | the address is passed as `pthread_create`'s 4th argument | judge the thread's lifetime vs the frame |
+| `base-kind@<pointer\|array\|struct\|union\|scalar\|typedef_pointer\|opaque>` | the escaping local's declared-type shape | pointer/typedef_pointer means `&q->f` addresses the POINTEE (dismiss); struct/union/scalar means it addresses the local frame (confirm); opaque is a typedef whose target the scan tree cannot see (read it) |
 
 `escape-kind@return` + `static@no` settles the row from the hint alone: returning
-the address of an auto local is a certain CWE-562. The store / async-arg shapes
-need the `## Code Context` (±20 lines) to judge the target's lifetime against the
-frame's.
+the address of an auto local is a certain CWE-562. `return-opaque`, store, and
+async-arg need the `## Code Context` (±20 lines) to judge the target's lifetime
+against the frame's.
 
 ### Detection Logic
 1. Collect each function's non-static locals (name + array shape + declaration line)
@@ -42,15 +44,16 @@ frame's.
    a non-local (global / heap pointee / non-local array element)
 4. For each `pthread_create`, resolve the 4th argument as an async body argument
 5. Emit `STACK_ESCAPE` with the escape channel category; `return_stack_address`
-   is auto-confirmed, the other two stay suspected
+   is auto-confirmed, while `return_stack_address_opaque`, store, and async-arg
+   stay suspected
 
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -60,16 +63,17 @@ the embedded section and the indexed lookup.
 | Condition | Classification |
 |-----------|---------------|
 | `escape-kind@return` + `static@no` (address of an auto local returned) | **confirmed** |
+| `escape-kind@return-opaque` (the base's declared type is an opaque typedef) | **confirmed** only when the typedef resolves to a local object in this frame; **false-positive** when it aliases a pointer or the pointee outlives the frame |
 | `escape-kind@async-arg` and the registered body is readable and does not copy the argument before the frame dies | **confirmed** |
 | `escape-kind@store` into a non-local (global / `static` / heap pointee) | **confirmed** — the address of an auto local outlives the frame it points into, so a later read through that non-local is a dangling pointer. Only `*p = local` (copying the VALUE, not the address) or a store the pipeline proves is never read after the frame dies is safe |
 | `escape-kind@async-arg` where the thread is `join`ed before the frame dies (synchronous use) | **dismissed** |
 | returning the address of a global / parameter, or a string literal | **false-positive** (the detector never emits it) |
 
-The return shape is AST-deterministic, so the pipeline already confirmed it; your
-role is to verify the statement matches (a multi-line macro-wrapped return may
-need the `## Macro Definition`). The store/async shapes are suspected: the
-pipeline proved the address reaches a live location, not that the location
-outlives the frame.
+The non-opaque return shape is AST-deterministic, so the pipeline already
+confirmed it; your role is to verify the statement matches (a multi-line
+macro-wrapped return may need the `## Macro Definition`). `return-opaque`, store,
+and async shapes are suspected: the pipeline could not prove the address is in
+this frame or that the target outlives it.
 
 ### Common False Positives
 - `static` local — the pipeline already exempts it (its storage outlives the
@@ -127,4 +131,5 @@ false positive OR a candidate you could not settle after reading its source).
 | Shape | Reachability / exposure | Severity |
 |-------|------------------------|----------|
 | `escape-kind@return` (dangling pointer dereferenced by the caller) | return reaches a caller-controlled path | CRITICAL |
+| `escape-kind@return-opaque` (opaque typedef, frame membership unproven) | base type cannot be resolved | HIGH (judge the typedef) |
 | `escape-kind@store` / `escape-kind@async-arg` | address reaches a live location but the deref is not proven | HIGH |
