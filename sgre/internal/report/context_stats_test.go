@@ -76,8 +76,13 @@ func TestWriteCandidates_ContextStats(t *testing.T) {
 	if parsed.Total.Candidates != 3 {
 		t.Fatalf("sidecar total candidates = %d, want 3", parsed.Total.Candidates)
 	}
-	if _, ok := parsed.ByType["null-deref"]; !ok {
+	nd, ok := parsed.ByType["null-deref"]
+	if !ok {
 		t.Fatalf("sidecar missing per-type null-deref entry: %s", data)
+	}
+	if nd.Candidates != 3 || nd.L2Function != 1 || nd.L1Local != 1 || nd.SourceUnavailable != 1 {
+		t.Fatalf("null-deref sidecar = candidates:%d l2:%d l1:%d unavailable:%d, want 3/1/1/1",
+			nd.Candidates, nd.L2Function, nd.L1Local, nd.SourceUnavailable)
 	}
 
 	// The scan-envelope summary carries the same aggregate.

@@ -14,8 +14,8 @@ import (
 // only (never source content — the source already travels through the report
 // artifacts, so this sidecar adds nothing sensitive).
 type ContextStats struct {
-	Total  ContextTypeStat            `json:"total"`
-	ByType map[string]ContextTypeStat `json:"by_type"`
+	Total  ContextTypeStat             `json:"total"`
+	ByType map[string]*ContextTypeStat `json:"by_type"`
 }
 
 // ContextTypeStat is the per-type (or aggregate) slice of the context telemetry.
@@ -32,16 +32,16 @@ type ContextTypeStat struct {
 }
 
 func newContextStats() ContextStats {
-	return ContextStats{ByType: map[string]ContextTypeStat{}}
+	return ContextStats{ByType: map[string]*ContextTypeStat{}}
 }
 
 func (s *ContextStats) typeStat(vulnType string) *ContextTypeStat {
 	t, ok := s.ByType[vulnType]
 	if !ok {
-		s.ByType[vulnType] = ContextTypeStat{}
-		t = s.ByType[vulnType]
+		t = &ContextTypeStat{}
+		s.ByType[vulnType] = t
 	}
-	return &t
+	return t
 }
 
 // record resolves one candidate's Code Context into its layer bucket. A nil ctx

@@ -243,6 +243,80 @@ func TestReportCmd_ListValidationIndependent(t *testing.T) {
 	}
 }
 
+// The Step 5.5 budget trusts the listing order: when the caller asks for a
+// limited batch, it must be the highest-severity findings first, not the lowest
+// finding id. Severity is part of the blind location identity so the validator
+// does not need a raw DB query to apply the budget.
+func TestReportCmd_ListValidationSeverityOrder(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "test.db")
+	const scanID = "sc_2026-01-01_000000_aaaaaa"
+
+	d, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	if _, err = s.InsertScanStat(ctx, &db.ScanStat{ScanID: scanID, VulnType: "null-deref", SeedCount: 3, FinalCount: 3}); err != nil {
+		t.Fatal(err)
+	}
+	want := make(map[int64]string)
+	for i, sev := range []string{"low", "high", "critical"} {
+		id, err := s.InsertFinding(ctx, &db.Finding{
+			RuleID: "CWE-476", VulnType: "null-deref", Severity: sev, Status: "confirmed",
+			FilePath: "s.c", LineNumber: i + 1, ScanID: scanID, Variable: "p",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[id] = sev
+	}
+	s.Close()
+
+	type listOut struct {
+		Count    int `json:"count"`
+		Findings []struct {
+			ID       int64  `json:"id"`
+			Severity string `json:"severity"`
+		} `json:"findings"`
+	}
+	read := func(extra ...string) listOut {
+		args := append([]string{"--db", dbPath, "--list-validation", "--scan-id", scanID}, extra...)
+		stdout, _, exitCode := captureOutput(func() int { return runReportCmd(ctx, args) })
+		if exitCode != 0 {
+			t.Fatalf("list-validation failed: %s", stdout)
+		}
+		var out listOut
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("list-validation response is not JSON: %s", stdout)
+		}
+		return out
+	}
+
+	first := read("--limit", "1")
+	if first.Count != 1 || len(first.Findings) != 1 {
+		t.Fatalf("limited list = %+v, want exactly one finding", first)
+	}
+	if first.Findings[0].Severity != "critical" {
+		t.Fatalf("limited list first severity = %q (id %d), want critical; order was not severity-first",
+			first.Findings[0].Severity, first.Findings[0].ID)
+	}
+	all := read()
+	if all.Count != 3 || len(all.Findings) != 3 {
+		t.Fatalf("full list = %+v, want 3 findings", all)
+	}
+	wantOrder := []string{"critical", "high", "low"}
+	for i, row := range all.Findings {
+		if row.Severity != wantOrder[i] {
+			t.Fatalf("full list order = %v, want %v", all.Findings, wantOrder)
+		}
+		if want[row.ID] != row.Severity {
+			t.Fatalf("row id %d severity %q does not match inserted severity %q", row.ID, row.Severity, want[row.ID])
+		}
+	}
+}
+
 // Closed-loop proof (mechanism side): a machine auto-confirmed finding that is
 // actually an FP (the dereference is guarded) must still carry the full
 // enclosing-function source in its validation bundle, so the validator can SEE
