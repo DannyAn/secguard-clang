@@ -344,19 +344,26 @@ func TestVerifyBufferOverflowInBounds(t *testing.T) {
 }
 
 // insertNullEvents indexes NULL_VALUE / DEREFERENCE security events for a
-// variable, mirroring what a real scan persists.
+// variable, mirroring what a real scan persists. The deref column mirrors the
+// real indexer's 1-based column (the cond-clause deref's column), which the
+// for-header resolution depends on.
 func insertNullEvents(t *testing.T, s db.Store, fileID int64, nullLine, derefLine int, variable string) {
 	t.Helper()
+	insertNullEventsCols(t, s, fileID, nullLine, 0, derefLine, 0, variable)
+}
+
+func insertNullEventsCols(t *testing.T, s db.Store, fileID int64, nullLine, nullCol, derefLine, derefCol int, variable string) {
+	t.Helper()
 	ctx := context.Background()
-	mkLoc := func(line int) int64 {
-		id, err := s.InsertLocation(ctx, &db.Location{FileID: fileID, Line: line})
+	mkLoc := func(line, col int) int64 {
+		id, err := s.InsertLocation(ctx, &db.Location{FileID: fileID, Line: line, Column: col})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return id
 	}
-	nullLoc := mkLoc(nullLine)
-	derefLoc := mkLoc(derefLine)
+	nullLoc := mkLoc(nullLine, nullCol)
+	derefLoc := mkLoc(derefLine, derefCol)
 	if _, err := s.InsertEvent(ctx, &db.SecurityEvent{EventType: "NULL_VALUE", LocationID: nullLoc,
 		Properties: `{"definite":"true","variable":"` + variable + `"}`}); err != nil {
 		t.Fatal(err)
@@ -473,6 +480,48 @@ func TestVerifyInvalidStanceRejected(t *testing.T) {
 	res := New(s, srcPath).Verify(context.Background(), &c)
 	if res.State != StateError {
 		t.Fatalf("state = %s, want ERROR (invalid stance); checks = %+v", res.State, res.Checks)
+	}
+}
+
+// forCondDerefSrc is the exact cJSON print_string_ptr production shape
+// (PR #364's REFUTED auto-confirm): a NULL-initialized pointer whose loop
+// header REASSIGNS it in the for-init, with the dereference in the for-COND —
+// the cond has no CFG node of its own, so a column-blind resolution attributes
+// the deref to the init leaf and then removes that kill, letting the null
+// source "reach" (the bug found while re-running the cJSON end-to-end).
+const forCondDerefSrc = "const char *f(const char *input) {\n    const char *p = NULL;\n    for (p = input; *p; p++)\n    {\n        if (*p == 'x')\n        {\n            return p;\n        }\n    }\n    return NULL;\n}\n"
+
+func TestVerifyNullReachabilityForCondDerefKilledByInit(t *testing.T) {
+	root := t.TempDir()
+	srcPath := filepath.Join(root, "n4.c")
+	if err := os.WriteFile(srcPath, []byte(forCondDerefSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(root, "test.db")
+	d, err := db.Open(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	t.Cleanup(func() { s.Close() })
+	fileID, _ := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(forCondDerefSrc)), LOC: 11})
+	_, _ = s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 11})
+	// NULL source at line 2; the DEREFERENCE event at line 3 sits in the cond
+	// clause (`*p` starts at 1-based column 22), between the init and update.
+	insertNullEventsCols(t, s, fileID, 2, 0, 3, 22, "p")
+
+	c := Claim{ClaimID: "n4", VulnType: "null-deref", Target: Target{File: srcPath, Function: "f", Line: 3, Variable: "p", Statement: "for (p = input; *p; p++)"}}
+	res := New(s, srcPath).Verify(context.Background(), &c)
+	if res.State != StateRefuted {
+		t.Fatalf("state = %s, want REFUTED (the for-init reassignment kills the null on every path); checks = %+v", res.State, res.Checks)
+	}
+	if res.FindingDirection != DirectionAgainstFinding {
+		t.Fatalf("finding_direction = %s, want against_finding", res.FindingDirection)
+	}
+	for _, chk := range res.Checks {
+		if chk.Kind == "null_reachability" && chk.Status != CheckFail {
+			t.Fatalf("null_reachability = %s, want fail (init-kill must dominate the cond); reason = %s", chk.Status, chk.Reason)
+		}
 	}
 }
 

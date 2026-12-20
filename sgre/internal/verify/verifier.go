@@ -531,7 +531,7 @@ func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db
 		}
 	}
 
-	derefNode := cfg.NodeAtColumn(derefLoc.line, derefLoc.column)
+	derefNode := derefStmtNode(cfg, derefLoc)
 	srcNodes := make([]*graph.StmtNode, 0, len(nulls))
 	for _, s := range nulls {
 		srcNodes = append(srcNodes, cfg.NodeAtColumn(s.line, s.column))
@@ -577,6 +577,34 @@ func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db
 	}
 	res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckFail,
 		Reason: fmt.Sprintf("no NULL source reaches the dereference at line %d — every CFG path from each NULL source to the dereference passes through a reassignment kill", c.Target.Line)})
+}
+
+// derefStmtNode resolves the CFG node owning the dereference. A for-loop
+// header's init/cond/update are same-line zero-range leaf nodes while the COND
+// clause has no node of its own — the header carries it. NodeAtColumn resolves
+// a cond-column deref to the INIT leaf (smallest range wins, then latest start
+// column); when the deref column lies beyond that leaf's own text span, the
+// deref actually sits in a later clause (the cond), so the node falls back to
+// the enclosing control header. Without this, `p = NULL; for (p = input; *p;
+// p++)` resolved the deref to the init-kill and then removed it from the kill
+// set, letting the null source "reach" — the exact cJSON production
+// false-positive shape the check exists to reject.
+func derefStmtNode(cfg *graph.StmtCFG, deref eventLoc) *graph.StmtNode {
+	n := cfg.NodeAtColumn(deref.line, deref.column)
+	if n == nil || deref.column <= 0 || n.IsControl || n.Kind != "stmt" {
+		return n
+	}
+	if n.EndLine != n.StartLine {
+		return n // a multi-line leaf owns its whole span; the column is inside it
+	}
+	spanEnd := n.StartColumn + len(n.Stmt.Text())
+	if deref.column <= spanEnd {
+		return n // the deref column is within this leaf's own clause text
+	}
+	if header := findControlNode(cfg, deref.line); header != nil && header.ID != n.ID {
+		return header
+	}
+	return n
 }
 
 // killNodesLocs returns the source positions of the statement nodes that
