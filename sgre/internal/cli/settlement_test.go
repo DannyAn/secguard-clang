@@ -340,6 +340,38 @@ func TestStatusCmdClaim(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("unknown claim type must fail, got: %s", stdout)
 	}
+
+	// release-claim / fail-claim carry the same claim-type/range/holder flags
+	// as a claim; the lifecycle branch must win, or the caller silently
+	// re-claims the range instead of releasing it.
+	lifecycle := func(statusFlag, holder string) map[string]any {
+		stdout, _, code := captureOutput(func() int {
+			return runStatusCmd(ctx, []string{
+				"--db", dbPath, "--scan-id", scanID,
+				statusFlag, "--claim-type", "null-deref", "--claim-range", "1-20", "--claim-holder", holder,
+			})
+		})
+		if code != 0 {
+			t.Fatalf("%s failed: %s", statusFlag, stdout)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("%s output is not JSON: %s", statusFlag, stdout)
+		}
+		return out
+	}
+	released := lifecycle("--release-claim", "holder-c")
+	if released["released"] != true || released["new_status"] != "released" {
+		t.Fatalf("release-claim = %+v, want released=true/new_status=released", released)
+	}
+	live := claim("holder-d")
+	if live["claimed"] != true {
+		t.Fatalf("claim after release = %+v, want claimed=true", live)
+	}
+	failed := lifecycle("--fail-claim", "holder-d")
+	if failed["released"] != true || failed["new_status"] != "failed" {
+		t.Fatalf("fail-claim = %+v, want released=true/new_status=failed", failed)
+	}
 }
 
 func TestEnrichPerTypeStatusBudgetViolations(t *testing.T) {

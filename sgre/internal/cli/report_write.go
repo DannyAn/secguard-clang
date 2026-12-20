@@ -501,8 +501,10 @@ func runReportWriteJSON(ctx context.Context, store db.Store, remaining []string)
 	// Mirror the single --write path: sync each persisted finding to its
 	// per-finding markdown so findings/<type>/<file>.md never stays stale
 	// relative to the DB after a batch write.
+	perFindingWarnings := make([]string, 0)
 	for _, f := range writtenFindings {
 		if oc := syncPerFindingAfterWrite(remaining, f); oc.Warning != "" {
+			perFindingWarnings = append(perFindingWarnings, oc.Warning)
 			fmt.Fprintf(os.Stderr, "warning: %s\n", oc.Warning)
 		}
 	}
@@ -521,6 +523,9 @@ func runReportWriteJSON(ctx context.Context, store db.Store, remaining []string)
 	}
 	if len(failedDetails) > 0 {
 		out["failed_details"] = failedDetails
+	}
+	if len(perFindingWarnings) > 0 {
+		out["per_finding_warnings"] = perFindingWarnings
 	}
 	if salvaged {
 		out["salvaged"] = true

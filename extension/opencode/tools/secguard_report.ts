@@ -15,8 +15,11 @@ async function withKill(proc: { text(): Promise<string>, kill(): void }, ms: num
   try {
     return await proc.text()
   } catch (e: any) {
-    const msg = e?.message || String(e)
-    throw new Error(`${label} outcome_unknown after ${ms}ms (subprocess killed; query status --per-type / findings before retrying): ${msg}`)
+    const err: any = new Error(`${label} outcome_unknown after ${ms}ms (subprocess killed; query status --per-type / findings before retrying): ${e?.message || e}`)
+    err.stdout = e?.stdout
+    err.stderr = e?.stderr
+    err.exitCode = e?.exitCode
+    throw err
   } finally {
     clearTimeout(timer)
   }
@@ -37,7 +40,7 @@ function cliErrorJSON(e: any, fallback: Record<string, unknown>): Record<string,
 
 export default tool({
   description:
-    "Write security findings to the SecGuard database (sgre.db), or retrieve existing findings. When findings is provided, writes them as single-pass FINAL BINARY verdicts (confirmed|dismissed) and returns each finding's database id. When findings is omitted, returns all existing findings as JSON. Pass scan_id AND output_dir whenever you write: they place each verdict file under findings/<vuln-type>/NNN_<file>_<line>_confirmed.md and re-sync that directory with the database. Dismissed findings intentionally get no file there. Any per_finding_warning in the response means the verdict did not reach findings/ — fix the call and write again.",
+    "Write security findings to the SecGuard database (sgre.db), or retrieve existing findings. When findings is provided, writes them as single-pass FINAL BINARY verdicts (confirmed|dismissed) and returns each finding's database id. When findings is omitted, returns all existing findings as JSON. Pass scan_id AND output_dir whenever you write: they place each verdict file under findings/<vuln-type>/NNN_<file>_<line>_confirmed.md and re-sync that directory with the database. Dismissed findings intentionally get no file there. The batch response reports status ok|partial, findings_written, duplicates, skipped_dismissed, dismissed_persisted, failed_count/errors, salvaged/truncated, and per_finding_warnings; a non-empty per_finding_warnings means a persisted verdict did not reach findings/ — fix the call and write again.",
   args: {
     action: tool.schema
       .enum(["write", "read", "audit", "complete_type", "stats"])
@@ -149,16 +152,13 @@ export default tool({
     // returns an error envelope (never a silent null that reads as success).
     const runAudit = async (scanId: string, outDir: string, aiDurationMs?: number, allowPartial?: boolean, outputMode?: string) => {
       try {
-        const hasAI = aiDurationMs != null && aiDurationMs >= 0
-        const partialFlag = allowPartial ? "--allow-partial" : ""
-        const modeFlag = outputMode ? `--output-mode ${outputMode}` : ""
-        const auditResult = hasAI
-          ? await withKill(Bun.$`${secguardBin} report --db ${dbPath} --audit --scan-id ${scanId} --output-dir ${outDir} --ai-duration-ms ${aiDurationMs} ${partialFlag} ${modeFlag}`
-            .cwd(workDir)
-            .quiet(), 120_000, "secguard report --audit")
-          : await withKill(Bun.$`${secguardBin} report --db ${dbPath} --audit --scan-id ${scanId} --output-dir ${outDir} ${partialFlag} ${modeFlag}`
-            .cwd(workDir)
-            .quiet(), 120_000, "secguard report --audit")
+        const cmd = [secguardBin, "report", "--db", dbPath, "--audit", "--scan-id", scanId, "--output-dir", outDir]
+        if (aiDurationMs != null && aiDurationMs >= 0) cmd.push("--ai-duration-ms", String(aiDurationMs))
+        if (allowPartial) cmd.push("--allow-partial")
+        if (outputMode) cmd.push("--output-mode", outputMode)
+        const auditResult = await withKill(Bun.$`${cmd}`
+          .cwd(workDir)
+          .quiet(), 120_000, "secguard report --audit")
         return JSON.parse(auditResult.trim())
       } catch (e: any) {
         return cliErrorJSON(e, {})
@@ -230,11 +230,13 @@ export default tool({
       const written: { file: string; line: number; id: number; duplicate?: boolean }[] = []
       const errors: string[] = []
       const perFindingWarnings: string[] = []
-      let skipped = 0
       let duplicates = 0
       let cliEnvelope: Record<string, unknown> = {}
       try {
-        const out = (await withKill(Bun.$`${secguardBin} report --db ${dbPath} --write-json ${tmpFile} --scan-id=${scanId}`
+        const writeCmd = [secguardBin, "report", "--db", dbPath, "--write-json", tmpFile]
+        if (scanId) writeCmd.push("--scan-id", scanId)
+        if (outputDir) writeCmd.push("--output-dir", outputDir)
+        const out = (await withKill(Bun.$`${writeCmd}`
           .cwd(workDir)
           .quiet(), 60_000, "secguard report --write-json")
         ).trim()
@@ -251,8 +253,8 @@ export default tool({
           // come back as strings in `errors`; each is one un-written finding.
           for (const e of parsed.errors ?? []) {
             errors.push(String(e))
-            skipped++
           }
+          for (const w of parsed.per_finding_warnings ?? []) perFindingWarnings.push(String(w))
           if (parsed.warning) perFindingWarnings.push(String(parsed.warning))
         } catch {
           errors.push("unparseable --write-json response")
@@ -268,11 +270,10 @@ export default tool({
             }
           }
           for (const err of (partial.errors as any[] ?? [])) errors.push(String(err))
-          skipped = typeof partial.failed_count === "number" ? (partial.failed_count as number) : 0
+          for (const w of (partial.per_finding_warnings as any[] ?? [])) perFindingWarnings.push(String(w))
           if (partial.warning) perFindingWarnings.push(String(partial.warning))
         } else {
           errors.push(`batch write failed: ${partial.error}`)
-          skipped = args.findings.length
         }
       } finally {
         try { fs.unlinkSync(tmpFile) } catch {}
@@ -297,24 +298,29 @@ export default tool({
         }
       }
 
+      const cliStatus = typeof cliEnvelope.status === "string" ? cliEnvelope.status : undefined
+      const status = cliStatus ?? (errors.length > 0 || cliEnvelope.salvaged ? "partial" : "ok")
       return JSON.stringify(
         {
-          status: errors.length === 0 ? "ok" : "partial",
+          status,
           findings_written: written.length,
           duplicates,
-          skipped,
           written,
           audit_path: auditPath,
           findings_synced: findingsSynced,
           errors,
+          skipped_dismissed: cliEnvelope.skipped_dismissed,
           dismissed_written: cliEnvelope.dismissed_written,
+          dismissed_persisted: cliEnvelope.dismissed_persisted,
           dismissed_failed: cliEnvelope.dismissed_failed,
           failed_count: cliEnvelope.failed_count,
           failed_details: cliEnvelope.failed_details,
           salvaged: cliEnvelope.salvaged,
+          salvaged_count: cliEnvelope.salvaged_count,
           truncated: cliEnvelope.truncated,
-          // Non-empty means those verdicts never reached findings/<vuln-type>/:
-          // re-issue the write with scan_id + output_dir.
+          warning: cliEnvelope.warning,
+          // Non-empty means a persisted verdict did not reach findings/ (the
+          // batch write's per-finding sync or the audit re-sync reported it).
           per_finding_warnings: perFindingWarnings,
         },
         null,

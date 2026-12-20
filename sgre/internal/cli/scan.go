@@ -1139,7 +1139,7 @@ func runStatusCmd(ctx context.Context, args []string) int {
 	claimType := parseStringFlag(args, "claim-type")
 	claimRange := parseStringFlag(args, "claim-range")
 	claimHolder := parseStringFlag(args, "claim-holder")
-	if claimType != "" || claimRange != "" || claimHolder != "" {
+	if !hasFlag(args, "release-claim") && !hasFlag(args, "fail-claim") && (claimType != "" || claimRange != "" || claimHolder != "") {
 		if claimType == "" || claimRange == "" || claimHolder == "" {
 			WriteErrorJSON("--claim-type, --claim-range and --claim-holder must be passed together")
 			return 1

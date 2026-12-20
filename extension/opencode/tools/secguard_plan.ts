@@ -7,10 +7,10 @@ import { findSecguard } from "../findSecguard"
 function printPlanSummary(w: { write(s: string): boolean }, goJson: any): void {
   const vulnType = goJson?.vulnerability_type ?? "N/A"
   const cwe = goJson?.cwe ?? "CWE-Other"
-  const seedCount = goJson?.summary?.seed_count ?? 0
-  const finalCount = goJson?.summary?.final_count ?? 0
-  const dedupedCount = goJson?.summary?.deduped_count ?? 0
-  const filters = goJson?.summary?.filters ?? []
+  const seedCount = goJson?.seed_count ?? goJson?.summary?.seed_count ?? 0
+  const finalCount = goJson?.final_count ?? goJson?.summary?.final_count ?? 0
+  const dedupedCount = goJson?.deduped_count ?? goJson?.summary?.deduped_count ?? 0
+  const filters = goJson?.filters ?? goJson?.summary?.filters ?? []
   const candidates = goJson?.candidates ?? []
 
   let out = "## SecGuard Plan Summary\n\n"
@@ -61,12 +61,16 @@ export default tool({
       .describe(
         "Kebab-case vulnerability type name. Get the current list from `secguard types` (e.g. null-deref, buffer-overflow, out-of-bounds, integer-overflow)."
       ),
+    db_path: tool.schema
+      .string()
+      .optional()
+      .describe("Path to sgre.db; omit for <workdir>/.codeagent/secguard-clang/.sgre/sgre.db. Pass the scan's DB when your working directory is not the project root."),
   },
   async execute(args, context) {
     let workDir = context.directory || context.worktree || "."
     if (workDir === "/") workDir = "."
     const secguardBin = findSecguard(context)
-    const dbPath = path.join(workDir, ".codeagent", "secguard-clang", ".sgre", "sgre.db")
+    const dbPath = args.db_path || path.join(workDir, ".codeagent", "secguard-clang", ".sgre", "sgre.db")
 
     try {
       const cmd = Bun.$`${secguardBin} plan --db ${dbPath} ${args.vuln_type}`
@@ -74,7 +78,6 @@ export default tool({
 
       try {
         const goJson = JSON.parse(result.trim())
-        printPlanSummary(process.stderr, goJson)
 
         const vulnType = goJson?.vulnerability_type ?? args.vuln_type
         const cwe = goJson?.cwe ?? ""
@@ -83,12 +86,13 @@ export default tool({
 
         // 从 candidates_file 读取完整 candidates（plan 命令现在把完整数据写文件，
         // stdout 只有摘要）。如果文件读取失败，返回摘要让 agent 回退到 candidates/<type>/_index.md。
+        let fullCandidates: any[] = []
         let compactCandidates: any[] = []
         if (candidatesFile && fs.existsSync(candidatesFile)) {
           const fileContent = fs.readFileSync(candidatesFile, "utf-8")
           const fullJson = JSON.parse(fileContent.trim())
-          const candidates = fullJson?.candidates ?? []
-          compactCandidates = candidates.map((c: any, i: number) => ({
+          fullCandidates = fullJson?.candidates ?? []
+          compactCandidates = fullCandidates.map((c: any, i: number) => ({
             n: i + 1,
             fn: c?.target?.function ?? "?",
             file: c?.target?.file ?? "?",
@@ -97,6 +101,7 @@ export default tool({
             suspicion: c?.suspicion_level ?? "",
           }))
         }
+        printPlanSummary(process.stderr, { ...goJson, candidates: fullCandidates })
 
         return JSON.stringify({
           vulnerability_type: vulnType,
