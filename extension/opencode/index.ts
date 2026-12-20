@@ -126,16 +126,15 @@ function loadCommands() {
   return commands
 }
 
-// agents/security-auditor.md frontmatter is the single source of truth for the
-// agent's runtime config (mode / temperature / steps / permission). No value is
-// hardcoded here — a missing/invalid numeric field fails loudly at plugin init.
-function loadAgent() {
-  const file = path.join(pluginDir, "agents", "security-auditor.md")
+// agents/*.md frontmatter is the single source of truth for each agent's runtime
+// config (mode / temperature / steps / permission). No value is hardcoded here
+// — a missing/invalid numeric field fails loudly at plugin init.
+function loadAgent(file: string) {
   const { data, body } = parseFrontmatter(fs.readFileSync(file, "utf8"))
   const mode = asString(data["mode"])
   const permission = asMap(data["permission"])
-  if (!mode) throw new Error('secguard-clang: agent frontmatter field "mode" is missing')
-  if (!permission) throw new Error('secguard-clang: agent frontmatter field "permission" is missing')
+  if (!mode) throw new Error(`secguard-clang: ${path.basename(file)} frontmatter field "mode" is missing`)
+  if (!permission) throw new Error(`secguard-clang: ${path.basename(file)} frontmatter field "permission" is missing`)
   return {
     mode,
     description: asString(data["description"]) ?? "",
@@ -144,6 +143,15 @@ function loadAgent() {
     permission,
     prompt: body,
   }
+}
+
+function loadAgents() {
+  const dir = path.join(pluginDir, "agents")
+  const agents: Record<string, unknown> = {}
+  for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
+    agents[file.slice(0, -3)] = loadAgent(path.join(dir, file))
+  }
+  return agents
 }
 
 // KEEP IN SYNC with opencode-nga/plugins/secguard-context.ts — the two OpenCode
@@ -180,7 +188,7 @@ export default {
         Object.assign(cfg.command, loadCommands())
 
         cfg.agent = cfg.agent ?? {}
-        cfg.agent["security-auditor"] = loadAgent()
+        Object.assign(cfg.agent, loadAgents())
 
         cfg.skills = cfg.skills ?? {}
         const skillsPath = path.join(pluginDir, "skills")

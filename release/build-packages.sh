@@ -223,6 +223,7 @@ build_master() {
     expand_includes "$EXTENSION_DIR/opencode/commands/mr.md" "$root/opencode/commands/mr.md" "$EXTENSION_DIR/shared"
     expand_includes "$EXTENSION_DIR/opencode/commands/metrics.md" "$root/opencode/commands/metrics.md" "$EXTENSION_DIR/shared"
     expand_includes "$EXTENSION_DIR/opencode/agents/security-auditor.md" "$root/opencode/agents/security-auditor.md" "$EXTENSION_DIR/shared"
+    expand_includes "$EXTENSION_DIR/opencode/agents/security-validator.md" "$root/opencode/agents/security-validator.md" "$EXTENSION_DIR/shared"
     cp "$EXTENSION_DIR/opencode/tools/"*.ts "$root/opencode/tools/"
     cp "$EXTENSION_DIR/opencode/findSecguard.ts" "$root/opencode/"
 
@@ -243,6 +244,7 @@ build_master() {
     expand_includes "$EXTENSION_DIR/opencode/commands/mr.md" "$root/opencode-nga/commands/mr.md" "$EXTENSION_DIR/shared"
     expand_includes "$EXTENSION_DIR/opencode/commands/metrics.md" "$root/opencode-nga/commands/metrics.md" "$EXTENSION_DIR/shared"
     expand_includes "$EXTENSION_DIR/opencode/agents/security-auditor.md" "$root/opencode-nga/agents/security-auditor.md" "$EXTENSION_DIR/shared"
+    expand_includes "$EXTENSION_DIR/opencode/agents/security-validator.md" "$root/opencode-nga/agents/security-validator.md" "$EXTENSION_DIR/shared"
     cp "$EXTENSION_DIR/opencode/tools/"*.ts "$root/opencode-nga/tools/"
     cp "$EXTENSION_DIR/opencode/findSecguard.ts" "$root/opencode-nga/"
     cp "$EXTENSION_DIR/opencode-nga/plugins/"*.ts "$root/opencode-nga/plugins/"
@@ -258,6 +260,7 @@ build_master() {
     expand_includes "$EXTENSION_DIR/claude-code/.claude/commands/mr.md" "$root/claude-code/.claude/commands/mr.md" "$EXTENSION_DIR/shared"
     expand_includes "$EXTENSION_DIR/claude-code/.claude/commands/metrics.md" "$root/claude-code/.claude/commands/metrics.md" "$EXTENSION_DIR/shared"
     expand_includes "$EXTENSION_DIR/claude-code/.claude/agents/security-auditor.md" "$root/claude-code/.claude/agents/security-auditor.md" "$EXTENSION_DIR/shared"
+    expand_includes "$EXTENSION_DIR/claude-code/.claude/agents/security-validator.md" "$root/claude-code/.claude/agents/security-validator.md" "$EXTENSION_DIR/shared"
 
     # claude-cac（Claude Code 开源分支：~/.cac/，manifest 改名 .cac-plugin/plugin.json）
     mkdir -p "$root/claude-cac/.cac-plugin" "$root/claude-cac/.cac/commands" "$root/claude-cac/.cac/agents" "$root/claude-cac/hooks"
@@ -270,6 +273,7 @@ build_master() {
     expand_includes "$EXTENSION_DIR/claude-cac/.cac/commands/mr.md" "$root/claude-cac/.cac/commands/mr.md" "$EXTENSION_DIR/shared"
     expand_includes "$EXTENSION_DIR/claude-cac/.cac/commands/metrics.md" "$root/claude-cac/.cac/commands/metrics.md" "$EXTENSION_DIR/shared"
     expand_includes "$EXTENSION_DIR/claude-cac/.cac/agents/security-auditor.md" "$root/claude-cac/.cac/agents/security-auditor.md" "$EXTENSION_DIR/shared"
+    expand_includes "$EXTENSION_DIR/claude-cac/.cac/agents/security-validator.md" "$root/claude-cac/.cac/agents/security-validator.md" "$EXTENSION_DIR/shared"
 
     # install.sh / uninstall.sh（注入）
     inject_into "$SCRIPT_DIR/install.sh.tmpl" "$INJECT_FILE" > "$root/install.sh"
@@ -444,6 +448,7 @@ validate_plugin_dir() {
     esac
     [ -f "$plugin_dir/commands/secguard.md" ] || missing+=("commands/secguard.md")
     [ -f "$plugin_dir/agents/security-auditor.md" ] || missing+=("agents/security-auditor.md")
+    [ -f "$plugin_dir/agents/security-validator.md" ] || missing+=("agents/security-validator.md")
     [ -f "$plugin_dir/bin/secguard" ] || missing+=("bin/secguard")
     [ -f "$plugin_dir/bin/secguard.cmd" ] || missing+=("bin/secguard.cmd")
     local skill_count bin bn

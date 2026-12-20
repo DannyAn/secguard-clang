@@ -693,13 +693,15 @@ PROVED (they are NOT in `_index.md`) and wrote them straight into `findings` as
 `auto-confirmed`. You do not classify them as candidates and there is no
 per-candidate re-review loop.
 
-They are, however, verified ONCE before delivery: the orchestrator runs the
-bounded **Step 5.5** pass in `command-instructions.md` over the
-`status='auto-confirmed'` rows, checking each row's machine-proof PREMISE (a
-macro may have assigned the variable, a block-scope `extern` is not an
-uninitialized local, a format parameter's callers may all be literal, a zero
-guard may sit just above the division). A machine proof is only as good as its
-premise, and `result.sarif` is meant to be filed without a human pass.
+They are, however, independently verified ONCE before delivery by the separate
+**Step 5.5** pass in `command-instructions.md`: default FULL coverage, dispatched
+to parallel `security-validator` subagents over both machine auto-confirmed and
+AI confirmed rows (the orchestrator owns only dispatch, reconciliation, and the
+final audit). Each row's machine-proof PREMISE is checked (a macro may have
+assigned the variable, a block-scope `extern` is not an uninitialized local, a
+format parameter's callers may all be literal, a zero guard may sit just above
+the division). A machine proof is only as good as its premise, and `result.sarif`
+is meant to be filed without a human pass.
 
 The free-form judgment below applies ONLY to the candidates in `_index.md`. You
 are the security-auditor running inside the SAME host AI agent that invoked
