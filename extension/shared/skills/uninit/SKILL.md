@@ -25,7 +25,7 @@ An uninit candidate has:
 | `maybe-uninit` | weaker tier — the read may be uninitialized | trace the write paths to the declaration |
 | `origin@<kind>` | the uninitialized storage's kind (`stack_uninit`/`heap_uninit`/`struct_partial_uninit`) | where the missing write must be |
 | `decl@N` | the declaration line of the uninitialized storage | the ## Code Context window covers it |
-| `init@none` | the detector PROVED the read target is never written between declaration/allocation and this read | confirm from the row — no write-path trace needed |
+| `init@none` | the detector PROVED the read target is never written between declaration/allocation and this read | confirm from the row — no write-path trace needed — unless the row also carries `macro-context` or an output-parameter/decayed write (`&x`, `&x.f`, `x[i]`) is visible; the planner marks those suspected (`maybe-uninit` + `init@none`) and you must judge that write |
 | `init@unseen` | heap/struct storage with no in-function write found, but a cross-function factory / `memset` / output-param may have written it | the pipeline's non-proving weak tier — pre-dismissed by the planner (`uninit_weak_tier`) into the ledger, so it normally does not reach you; if it does (a scan built before this policy), do NOT confirm from the row |
 | `init@error-path` + `init-writer@<callee>:<line>` | the interprocedural conditional-uninit evidence: an in-tree callee writes the storage only on some paths (its early return skips the write) and the caller discards the return — the read can see unwritten storage on that error path | the strongest heap/struct uninit tier after `init@none`: read the callee's embedded body / the guard structure in the Code Context, confirm when the read is reachable on the skipped-write path |
 | `init@branch` | a write to the read target exists, but only inside a conditional branch (or a conditional dest-writer call) — the read can be reached on the path that skipped it | judge the branch from the Code Context; confirm when the read path does not pass through the write |
@@ -35,9 +35,10 @@ An uninit candidate has:
 `certain-uninit` settles the row from the Hint; for `maybe-uninit`,
 `origin@` + `decl@N` name the storage whose write paths you trace —
 and when `init@none`, `init@error-path`, or `init@N` + `may-skip` is present, the
-write-path answer is already machine-proven: `init@none` closes the case,
-`init@error-path` names the callee's skipped-write path, and `may-skip` reduces
-it to the loop condition.
+write-path answer is already machine-proven: `init@none` closes the case unless
+`macro-context` or an output-parameter/decay write is also in view (the planner
+then demotes it to suspected), `init@error-path` names the callee's skipped-write
+path, and `may-skip` reduces it to the loop condition.
 
 ### Detection Signals
 - Local variable declared without initializer: `int x;`
@@ -47,10 +48,10 @@ it to the loop condition.
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -59,7 +60,7 @@ the embedded section and the indexed lookup.
 
 | Condition | Classification |
 |-----------|---------------|
-| Variable read before any assignment on ALL paths | **confirmed** |
+| Variable read before any assignment on ALL paths | **confirmed** — unless `macro-context` or an output-parameter/decay write leaves the write-path premise uncertain |
 | Variable may be initialized on some paths but not all (conditional init) | **confirmed** when the read is reached on a path that skipped the write; **dismissed** only when every path to the read passes through a write |
 | Variable initialized before use on all paths | **false-positive** |
 | Block-scope `static` / `extern` (zero-initialized by the C standard) | **false-positive** |

@@ -37,17 +37,16 @@ A null-deref candidate has:
 - **global_null**: A file-scope `static` pointer is initialized to NULL (explicitly or by C static zero-initialization) and is never reassigned in its translation unit, so a dereference of it in any function of that file is a real CWE-476 sink
 - **call_path**: The function is reachable from an entry point
 - **data_flow**: The NULL value propagates to the dereference location
-- **weak_guard**: A NULL guard exists but is insufficient (scope misses the deref, or only partially protects) — the pipeline kept the candidate because the guard does NOT dominate the dereference; verify the guard's scope before dismissing
 - **dereference**: Bare fallback fragment — only the deref itself is known (no null source, no flow proof). Judge reachability and nullability yourself from the source
 - **chain_fold**: The same unguarded variable is dereferenced in other functions folded into this candidate — they share the same nullable root through a forwarding chain. The fix must cover all folded functions, not just the reported one
 
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -154,7 +153,7 @@ your job differs per tier, so read it before anything else:
 |------------|---------|-------------|
 | `null@cfg-proof` | CFG proves a NULL assignment reaches the dereference on every path | machine-proved CWE-476 — verify the statement matches, then confirm |
 | `null@malloc-fail` | the null source is a **may-null** call result (allocator / known maybe-null libc / a callee whose body has a NULL-return path: a literal NULL or an allocator result) — NOT a must-null proof | judge reachability, not just the shape: (1) does the callee actually return NULL, or does it abort-on-OOM (`zmalloc`/`xmalloc`/`oom()` never returns) making its `return NULL` dead code? (2) is the deref loop-guarded (`while(p)`) or otherwise checked? (3) can the NULL case actually occur for this call's arguments? Confirm only when the callee can really return NULL AND the deref is unguarded; otherwise dismiss. When the Hint carries `callee@file:line`, the callee body is embedded under `## Callee Definition`, judge it there instead of reading source |
-| `null@caller-arg` | an inter-procedural caller passes the parameter unproven non-null | judge the caller contract — confirm only if a caller can actually pass NULL. A row carrying `caller-null@<why>` names that caller; a row without a witness was pre-dismissed |
+| `null@caller-arg` | an inter-procedural caller passes the parameter unproven non-null | judge the caller contract — confirm only if a caller can actually pass NULL. A row carrying `caller-null@<why>` names that caller; a row with an in-tree caller chain is kept even without a literal witness — only an unguarded open/root caller-arg is pre-dismissed |
 | `null@global-null` | a file-scope `static` pointer initialized to NULL (or zero-initialized) and never reassigned in its translation unit | the static linkage rules out a writer in another file, but a function-like macro whose body the parser cannot see may still write it — judge the embedded Code Context, then confirm unless such a macro is in play |
 | `caller-null@<why>` | the inter-procedural caller-null WITNESS: it names the specific caller that passes NULL / forwards an open parameter, and (when present) the caller's enclosing branch | check ONLY that named caller (via the embedded Code Context / `secguard def`); compare its branch against the dereference's branch — confirm when the NULL can reach the deref, dismiss when they are mutually exclusive |
 | `null@opaque-origin` | the null source is a contract the scan tree cannot see: a pointer parameter of a function with zero in-tree callers (an exported API / registered callback), or a field value of an externally-defined type (`tree = (T *)(resp->group_data)`, `para->orig->base_dn`) | a fail-open ASSUMPTION, not evidence — pre-dismissed unless a `caller-null@` witness exists. If it reaches you, confirm only when the external contract can plausibly yield NULL (an entry point that parses external input, a lookup that can miss); dismiss when the non-null precondition is an established project convention |

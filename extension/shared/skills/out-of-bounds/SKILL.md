@@ -112,10 +112,10 @@ for (int i = 0; i <= 10; i++) {   /* i == 10 is out of bounds */
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -126,7 +126,7 @@ the embedded section and the indexed lookup.
 |-----------|---------------|
 | Constant index (or a constant-valued variable `int n = 12; arr[n]`) >= array size, or loop bound provably overruns size | **confirmed** |
 | `idx-src@` + `external-bound@unverified`: the field's range is guaranteed by a named external model (config schema / CLI value table / bounded template) whose maximum fits `cap@` | **dismissed** — `pending external constraint: <model>`; state the model; one verdict covers the `shape-cluster` sites |
-| `idx-src@` index: the field is external/config-supplied and NO bounds check against `cap@` (or its macro, e.g. `NAME_COUNT`) exists on the path to the access, and nothing outside the code bounds it | **confirmed** — the unvalidated index can exceed the array; the capacity symbol is in the Hint |
+| `idx-src@` index: the field is external/config-supplied and NO bounds check against `cap@` (or its macro, e.g. `NAME_COUNT`) exists on the path to the access, and nothing outside the code bounds it | **confirmed** — the unvalidated index can exceed the array; the capacity symbol is in the Verdict Facts `idx-src@` detail (the Hint carries the numeric `cap@N`) |
 | `idx-src@` index: a check `field >= CAPACITY` (macro or literal equal to `cap@`) exits before the access, or `field < CAPACITY` wraps the access | **false-positive** — the entry validates the index |
 | `idx-src@` index: the field is provably bounded below the capacity (written only from a small enum/constant, or clamped by every writer) | **false-positive** |
 | Access guarded by a bounds check covering the read | **false-positive** |

@@ -72,7 +72,7 @@ Evidence file fragments:
 | `buf@<name>` | the buffer being written | the object of the overflow |
 | `cap@N` | the buffer's detector-resolved capacity in elements (array declaration or allocation size) | compare `idx@` against this; a guard bound that is a SYMBOL (a config/capability value) does not prove `idx@ < cap@` — compare the configured maximum, and say so if it is not visible in the tree |
 | `src-cap@N` | the SOURCE buffer's known capacity in elements | a copy from a bounded fixed-size source into a destination with `cap@ ≥ src-cap@` is bounded — dismiss from the row (`strcpy(g_dst, g_src)` with two fixed arrays of matching or larger destination) |
-| `idx@<expr>` | the access index / copy size / declared size argument (the `_s` capacity or required size) | CONSTANT: the detector already proved it reaches past `cap@` (machine-proved, confirm) — VARIABLE (`n`, a parameter): judge its reachable range against `cap@`; a caller-influenced parameter with no clamp is the dangerous case |
+| `idx@<expr>` | the access index / copy size / declared size argument (the `_s` capacity or required size) | CONSTANT: compare it against `cap@` in the correct units; for the confirmed categories (`array_oob_write`, `heap_oob_write`, `bounded_copy_overflow`, `secure_copy_overflow`, `format_overflow`, `secure_scanf_overflow`) the detector has already proved the access exceeds capacity — for the suspected `buffer_overflow`/`format_overflow_var` rows, judge the byte-vs-element unit and the source. VARIABLE (`n`, a parameter): judge its reachable range against `cap@`; a caller-influenced parameter with no clamp is the dangerous case |
 | `idx-src@<field>` | the write index is the struct field `<field>`, with no bounds check against `cap@` dominating the write | unvalidated config/input index -> **confirm**; a bounded field or a caller-validated contract -> **dismiss** |
 | `external-bound@unverified` | the write index's upper bound is not provable in code | if a named external model (YANG leaf range, CLI value table, bounded nesting template / protocol contract) guarantees the field's range -> **dismissed** (`pending external constraint: <model>`); otherwise -> **confirmed** |
 | `shape-cluster@N` | N other sites in the same file share this index-source field and capacity (the same external-bound judgment) | judge ONCE; the verdict covers every site under `## Clustered Sites` |
@@ -105,10 +105,10 @@ cases in the Classification Rules below — the tokens name the destination
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
