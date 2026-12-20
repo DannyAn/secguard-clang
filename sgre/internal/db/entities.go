@@ -189,6 +189,25 @@ type CandidateVerdict struct {
 	Reason       string
 }
 
+// VerificationResult is one persisted Independent Verification Kernel verdict
+// (Shadow Mode audit trail). It mirrors the verify package's Result plus the
+// claim's identifying context, keyed by ClaimID so a re-verification is an
+// idempotent update.
+type VerificationResult struct {
+	ID               int64
+	ClaimID          string
+	FindingID        int64
+	ScanID           string
+	VulnType         string
+	Stance           string
+	State            string
+	Strength         string
+	FindingDirection string
+	Stale            bool
+	ChecksJSON       string
+	CreatedAt        int64
+}
+
 type Variable struct {
 	ID              int64
 	FunctionID      int64
