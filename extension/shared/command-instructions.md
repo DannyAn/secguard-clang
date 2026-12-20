@@ -998,7 +998,9 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
 
    a. **Selection and capacity (orchestrator computes; never reads source):**
       - `total = summary.confirmed_total` from the baseline audit.
-      - `high = severity_breakdown.critical + severity_breakdown.high`.
+      - `high = severity_breakdown.critical.confirmed + severity_breakdown.high.confirmed`
+        (missing severities count as 0; `severity_breakdown` entries are
+        `{confirmed,total}` objects, not bare numbers).
       - `host_max = status --show-limits` -> `ai_stage.host_max_concurrency`.
       - `VALIDATION_BATCH_SIZE = 20`, `VALIDATION_MAX_WAVES = 4` (see Batch
         Capacity Configuration). `capacity = host_max * VALIDATION_MAX_WAVES *
