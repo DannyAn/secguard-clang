@@ -8,7 +8,11 @@ Scan the codebase for security vulnerabilities using the SecGuard analysis pipel
   `secguard_plan`, `secguard_report`, `secguard_review`, `secguard_types`,
   `secguard_status`, `secguard_index`, `secguard_schema`, `secguard_db`,
   `secguard_metrics`, `secguard_def`, `secguard_validate`, `secguard_finalize`,
-  `secguard_verify`. Use those TOOLS, never shell commands.
+  `secguard_verify`. Use those TOOLS, never shell commands. **Never fall back to
+  a Bash `secguard` invocation on OpenCode:** the host PATH may contain an older
+  `secguard` (for example, `secguard report --validate-json` printing its usage).
+  If a Bash call prints `secguard ... Usage:`, stop and use the matching MCP
+  tool; the plugin's bundled binary is the trusted one.
 - **Claude Code (and any shell-only host)** — there are NO `secguard_*` tools.
   Run the `secguard` binary via Bash with a space: `secguard scan`, `secguard
   plan`, `secguard report`, `secguard types`, `secguard status`, `secguard
@@ -947,10 +951,12 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
     machine proof is only as good as its premise, and production measured a 75%
     false-positive rate on the `uninit` tier (macro for-init writes, block-scope
     `extern` declarations, output-parameter fills). Step 5.5 below is the
-    independent finding validation pass for EVERY confirmed finding — the machine
-    auto-confirmed rows AND the AI triage-confirmed rows; it lists them via
-    `report --list-validation` and writes verdicts with `--validate-json` — NOT a
-    per-candidate re-review loop. The final free-form judgment is
+    independent finding validation pass over the confirmation set — machine
+    auto-confirmed and AI triage-confirmed rows are both eligible, subject to the
+    bounded high-risk-first policy in Step 5.5 f. On OpenCode / OpenCode-NGA it
+    lists and writes through the `secguard_validate` MCP tool; on shell-only hosts
+    use the installed CLI's `report --list-validation` / `--validate-json`. It is
+    NOT a per-candidate re-review loop. The final free-form judgment is
     still done by the SAME AI agent (the security-auditor subagent's own LLM) as
     it classifies candidates — there is NO separate or customer-configured LLM
     anywhere in the pipeline.
@@ -966,21 +972,32 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
    write did not land — find the `per_finding_warnings` and fix it.
 
    **Step 5.5 — 独立告警验证（Independent Finding Validation，AI 研判兜底）:** run
-   ONCE per scan, AFTER the baseline audit above. Scope = EVERY confirmed finding —
-   the machine `auto-confirmed` rows AND the AI `confirmed` rows — so the final
-   export is gated by an independent validation verdict, not by the first-pass
-   conclusion alone. This is the automated form of the manual "深度分析消除误报"
-   pass: it re-reads the real source and may overturn either first-pass verdict.
+   ONCE per scan, AFTER the baseline audit above. Scope = the independent
+   validation selection set: the machine `auto-confirmed` rows AND the AI
+   `confirmed` rows are both eligible, subject to the bounded high-risk-first
+   policy in f. The final export is gated by an independent validation verdict,
+   not by the first-pass conclusion alone. This is the automated form of the
+   manual "深度分析消除误报" pass: it re-reads the real source and may overturn
+   either first-pass verdict.
 
-   a. List them (absolute DB path): `secguard report --list-validation --scan-id
-      <scan_id> --db <abs db>`. Each entry carries ONLY the location identity
-      (`id`, `rule_id`, `vuln_type`, `file`, `line`, `function`, `variable`,
-      `origin` = `machine`|`ai`) + `source` (the RAW enclosing-function source,
-      gutter-numbered). There is NO first-round summary/reasoning, NO auto-confirm
-      `hint`/`facts`, NO suspicion level, NO evidence fragments — for EITHER
-      origin. This is what makes the fallback genuinely independent: the validator
-      physically cannot re-walk the pipeline's distilled evidence (the failure mode
-      where “深度研判” just re-confirmed the same conclusions).
+   a. List them:
+      - **OpenCode / OpenCode-NGA:** call the `secguard_validate` MCP tool with
+        `list_validation: true`, `scan_id`, and `db_path`. Do NOT run the CLI from
+        Bash for this step: `secguard` on PATH may be an older binary that does not
+        understand the new flags and will print its usage instead of the list.
+      - **Shell hosts:** `secguard report --list-validation --scan-id <scan_id>
+        --db <abs db>`.
+      Rows are ordered by severity (`critical` → `high` → `medium` → `low`, then
+      id), so a limited listing is the highest-severity batch; use the baseline
+      audit's `summary.severity_breakdown` to size it. Each entry carries ONLY the
+      location identity (`id`, `rule_id`, `vuln_type`, `severity`, `file`, `line`,
+      `function`, `variable`, `origin` = `machine`|`ai`) + `source` (the RAW
+      enclosing-function source, gutter-numbered). There is NO first-round
+      summary/reasoning, NO auto-confirm `hint`/`facts`, NO suspicion level, NO
+      evidence fragments — for EITHER origin. This is what makes the fallback
+      genuinely independent: the validator physically cannot re-walk the
+      pipeline's distilled evidence (the failure mode where “深度研判” just
+      re-confirmed the same conclusions).
    b. **Blind protocol (structural, not just prompt-level):** every row is blind.
       Judge in this order:
       (1) read `source` (the whole function, not just the finding line) and write
@@ -997,22 +1014,35 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
       that cannot be located) must NOT be confirmed from the premise alone — write
       `needs_evidence` and name the missing symbol. Never guess, never fill a gap
       with model prior, never treat a first-pass summary as a fact.
+      Use the embedded `source` as the primary evidence. If a callee/caller
+      contract, macro, struct layout, or declaration is not in that source, use
+      `secguard_def` for the indexed definition instead of reading whole files.
+      Additional source reads are only for a specific fact that `secguard_def`
+      cannot resolve; do not open whole files for every finding.
    d. Write the verdicts in ONE batch (no per-row subprocess), every reason citing
-      a `file:line` fact: first write the JSON array to `<file.json>` with the
-      Write tool — **never** inline it through `python3 -c '...'` or a shell heredoc,
-      because a backtick or `$(` inside the reasoning (a quoted C expression like
-      `p->f` or a macro) triggers shell command substitution and the reason lands in
-      the DB already corrupted. Then
-      `secguard report --validate-json <file.json> --db <abs db>` with
-      `[{"id":<id>,"validation_status":"<verdict>","validation_reasoning":"<source-grounded reason>"}]`.
+      a `file:line` fact:
+      - **OpenCode / OpenCode-NGA:** call the `secguard_validate` MCP tool with
+        `validations: [{id, validation_status, validation_reasoning}, ...]`. Its
+        write path uses the plugin's bundled binary; do NOT run
+        `secguard report --validate-json` through Bash (a stale PATH binary prints
+        usage).
+      - **Shell hosts:** first write the JSON array to `<file.json>` with the Write
+        tool — **never** inline it through `python3 -c '...'` or a shell heredoc,
+        because a backtick or `$(` inside the reasoning (a quoted C expression like
+        `p->f` or a macro) triggers shell command substitution and the reason lands
+        in the DB already corrupted. Then
+        `secguard report --validate-json <file.json> --db <abs db>` with
+        `[{"id":<id>,"validation_status":"<verdict>","validation_reasoning":"<source-grounded reason>"}]`.
       Verdicts: `confirmed` (sufficient evidence, actionable), `rejected` (proven
       false positive, cite file:line), `uncertain` (cannot settle), `needs_evidence`
       (a named missing fact could settle it), `review_error` (model/tool/infra
       failure — never treated as confirmed).
    e. Run the **final audit** ONCE with an output mode so `result.sarif` /
       `report.md` / `findings/` reflect the validation gate:
-      `secguard report --audit --scan-id <scan_id> --output-dir <output_dir>
-      --output-mode strict`.
+      - **OpenCode / OpenCode-NGA:** `secguard_report` with `action: "audit"`,
+        `scan_id`, `output_dir`, `db_path`, and `output_mode: "strict"`.
+      - **Shell hosts:** `secguard report --audit --scan-id <scan_id>
+        --output-dir <output_dir> --output-mode strict`.
       - `strict` (the 零误报 goal): only `validation_status=confirmed` findings
         reach the confirmed export; rejected/deferred are reported, never exported.
       - `balanced`: validation verdicts applied; unvalidated → deferred channel.
@@ -1022,10 +1052,26 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
       settlement files, and Step 5.5 runs after them, so its time is orchestrator
       overhead — note "5.5 耗时计入编排开销" in the observations table. Pass the
       flag ONLY as an override on a host that cannot write settlement files.
-   f. Budget: bounded. With more than ~40 confirmed findings, validate the
-      highest-severity / highest-risk first and record the remainder as "validation
-      deferred" in the report's limitations — never silently export them as
-      validated, and never skip a high-risk finding to save time.
+
+      **Post-audit finalization — no redundant probes:** use the final audit JSON
+      (`summary`, `audits`, `validation`, `findings_synced`) as the single source
+      for counts, severity breakdown, per-type results and validation totals. Do
+      NOT call `secguard_metrics`, `secguard_db`, `secguard_schema`, or
+      `secguard_report action=read` after this audit; do not re-run the audit; do
+      not re-read `report.md` / `audit-report.md` more than once. Verify only that
+      `result.sarif` is non-empty and `findings/` has the reported files, measure
+      the wall-clock in one command, then assemble the final report from that
+      response.
+   f. **Bounded high-risk-first selection:** use the baseline audit's
+      `summary.severity_breakdown` to size the selection. Validate **all critical
+      and high findings first** — never skip one to stay under a number. If the
+      high-risk count is below ~40, fill the remaining budget with medium then low
+      findings until about 40 total. If the high-risk count exceeds ~40, validate
+      all high-risk findings and defer the rest. Do not validate the entire
+      remaining medium/low set. The final audit's `validation.deferred` is the
+      authoritative deferred count; include it in the observations table and never
+      export deferred rows as confirmed. Validate all confirmed findings only when
+      the user explicitly requests full validation in the current session.
     g. **Failure downgrade:** a 5.5 sub-step failure (SQL error, `--validate-json`
        reject, model unavailable, audit failure) does NOT fabricate verdicts. Either
        re-run the failed sub-step or fall back to `--output-mode legacy` WITH an
@@ -1139,6 +1185,11 @@ Report the diagnostic conclusion in Chinese, Markdown tables only:
    **异常必须对用户可见：** 任何空回（`state=completed` 且 `task_result` 为空）、
    整波重派、或 `failed_types` 重派事件都必须在观察项表里各占一行（类型 + 发生了什么 +
    是否已恢复），不得静默吸收——重派占掉的墙钟（第二波 turn）用户有权知道。
+   **Step 5.5 验证覆盖也必须对用户可见：** add a row
+   `| 5.5 独立验证 | 已验证确认 <validated_confirmed> 条；rejected <validation_rejected>；validation deferred <deferred>；5.5 耗时计入编排开销 |`.
+   When `validation.deferred > 0`, name the deferred severity classes explicitly
+   and never imply they were validated. Use the final audit's `validation` counts
+   verbatim; do not invent or omit deferred data.
 6. 缺失类型章节 (only when types were not successfully processed — F1): a table
    `| 类型 | 候选数 | 失败原因 |` listing every missing-type, with 失败原因 from
    the enum below. This section is MANDATORY when any type was not classified —

@@ -106,7 +106,10 @@ func runReportListAutoConfirmed(ctx context.Context, store db.Store, remaining [
 //
 // --list-validation emits every confirmed finding — machine auto-confirmed AND
 // AI triage-confirmed — that has no independent validation verdict yet, as a
-// JSON list for the final validation stage ("AI 研判兜底"). Unlike
+// JSON list for the final validation stage ("AI 研判兜底"). Rows are ordered by
+// severity (critical→high→medium→low, then id) so a limited listing is the
+// highest-risk batch for the bounded Step 5.5 selection. Each row carries
+// severity as part of the location identity. Unlike
 // --list-auto-confirmed (bounded to the machine subset for the Step 5.5 premise
 // re-review), this is the full final-validation selection set.
 //
@@ -139,6 +142,7 @@ func runReportListValidation(ctx context.Context, store db.Store, remaining []st
 			"id":        f.ID,
 			"rule_id":   f.RuleID,
 			"vuln_type": f.VulnType,
+			"severity":  f.Severity,
 			"file":      f.FilePath,
 			"line":      f.LineNumber,
 			"function":  f.FunctionName,

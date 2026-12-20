@@ -367,7 +367,7 @@ func (s *store) ListConfirmedForValidation(ctx context.Context, scanID string, l
 		sb.WriteString(` AND scan_id = ?`)
 		args = append(args, scanID)
 	}
-	sb.WriteString(` ORDER BY id`)
+	sb.WriteString(` ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 WHEN 'info' THEN 4 ELSE 5 END, id`)
 	if limit > 0 {
 		sb.WriteString(` LIMIT ?`)
 		args = append(args, limit)
