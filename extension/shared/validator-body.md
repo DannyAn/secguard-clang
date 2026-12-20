@@ -79,8 +79,10 @@ Provenance is bound to authoritative facts: a `verdict_fact` ref must match the
 `finding_id`'s persisted auto-confirm facts and the finding's file/line must
 match the target; a `graph_edge` ref is `edge_type:id` (or numeric id) and must
 exist in the SGRE graph; `macro`/`field`/`global_array` refs must resolve in the
-source/index. A fabricated ref or entity fails. Do not invent IDs/refs you have
-not seen; omit optional refs when you cannot bind them.
+source/index. A fabricated ref or entity fails. The verifier also binds every
+registered type to its detector seed event at the target line; UAF/double-free
+additionally require a kill-free CFG path from the release. Do not invent IDs/refs
+you have not seen; omit optional refs when you cannot bind them.
 
 Rules: (1) `stance` encodes YOUR position; (2) read results by
 `finding_direction` (`supports_finding` / `against_finding` / `inconclusive`),

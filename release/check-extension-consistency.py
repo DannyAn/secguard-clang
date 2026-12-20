@@ -547,13 +547,18 @@ def check_verifier_coverage():
         verifier = f.read()
     with open(os.path.join(root, "sgre", "internal", "verify", "facts.go"), encoding="utf-8") as f:
         facts = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "seed_event.go"), encoding="utf-8") as f:
+        seed_event = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "lifetime.go"), encoding="utf-8") as f:
+        lifetime = f.read()
     for forbidden in ("func isNullGuard", "func pointerLike", "func reachesBySourceOrder", "func reassigns(", "func arrayCapacity(", "func identifierWord", "func functionSource", "arrayIndexRe"):
         if forbidden in verifier:
             fail(f"verifier.go: text-heuristic function {forbidden!r} regressed (issue #375)")
     for required in ("functionVariableType", "guardBranchProtects", "statementReassigns",
-                     "checkDivideByZero", "arrayCapacityForTarget", "planner.RangeAt", "out-of-bounds"):
-        if required not in verifier:
-            fail(f"verifier.go: missing #375 verifier capability {required!r}")
+                     "checkDivideByZero", "arrayCapacityForTarget", "planner.RangeAt", "out-of-bounds",
+                     "checkSeedEvent", "seed_event", "checkLifetimeReachability", "lifetime_reachability"):
+        if required not in verifier + seed_event + lifetime:
+            fail(f"verifier: missing #375 verifier capability {required!r}")
     for required in ("bindVerdictFact", "bindGraphEdge", "bindProgramEntity", "evidence_fact"):
         if required not in facts:
             fail(f"facts.go: missing #375 authoritative-fact binding {required!r}")

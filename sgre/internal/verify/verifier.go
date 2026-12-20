@@ -142,10 +142,12 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkVariable(ctx, c, file, fn, &res)
 	v.checkLine(ctx, c, file, fn, &res)
 	v.checkStatement(ctx, c, &res)
+	v.checkSeedEvent(ctx, c, file, &res)
 	v.checkEvidence(ctx, c, &res)
 	v.checkProgramEntities(ctx, c, file, fn, &res)
 	v.checkCounterevidence(ctx, c, file, fn, &res)
 	v.checkNullReachability(ctx, c, file, fn, &res)
+	v.checkLifetimeReachability(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
 	v.checkDivideByZero(ctx, c, file, fn, &res)
 	v.checkDismissalBasis(c, &res)
@@ -211,6 +213,9 @@ func (v *Verifier) checkFunction(ctx context.Context, c *Claim, file *db.File, r
 // type a `*name` or `name->` form must be present (best-effort — a deref sink
 // already implies pointer-ness).
 func (v *Verifier) checkVariable(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
+	if !variableCentricType(c.VulnType) {
+		return
+	}
 	name := c.Target.Variable
 	// Some types set Variable to the SINK EXPRESSION (a buffer-overflow call like
 	// `memcpy(block, buffer, 64)` or an array access `digest[40]`) rather than a
@@ -979,10 +984,11 @@ func findControlNode(cfg *graph.StmtCFG, line int) *graph.StmtNode {
 // constraintKinds are the check kinds that exercise a real program-constraint
 // verification (issue §6.2 CONSTRAINT_CHECKED), as opposed to fact lookups.
 var constraintKinds = map[string]bool{
-	"constraint":        true, // buffer-overflow/out-of-bounds constant-index vs capacity
-	"guard_dominance":   true, // CFG guard dominance + null-safe branch polarity
-	"null_reachability": true, // CFG path-sensitive null-source reachability
-	"divide_by_zero":    true, // cross-assignment range interval for the divisor
+	"constraint":            true, // buffer-overflow/out-of-bounds constant-index vs capacity
+	"guard_dominance":       true, // CFG guard dominance + null-safe branch polarity
+	"null_reachability":     true, // CFG path-sensitive null-source reachability
+	"divide_by_zero":        true, // cross-assignment range interval for the divisor
+	"lifetime_reachability": true, // CFG free/use and free/free reachability
 }
 
 // checkDismissalBasis guards against a VACUOUS dismissal: a defect_absent claim

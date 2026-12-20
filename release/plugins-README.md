@@ -55,8 +55,10 @@ amd64/arm64）。定制版（claude-cac / opencode-nga）另带 `codeagent-exten
 - 最终 `--output-mode strict` 只导出 validation-confirmed；rejected/deferred 在
   `validation` 计数与最终报告观察项中显式呈现。
 - 机器约束覆盖（#375）：null guard 支配与安全分支极性、path-sensitive null 可达性、
-  buffer/out-of-bounds 常量边界、divide-by-zero 的区间分析；provenance 绑定到持久化
-  verdict facts / SGRE graph / macro / field / global_array。多数其余 vuln type 仍是 fact 级。
+  buffer/out-of-bounds 常量边界、divide-by-zero 的区间分析、use-after-free/double-free 的
+  free/use 与 free/free CFG 可达性；provenance 绑定到持久化 verdict facts / SGRE graph /
+  macro / field / global_array。其余注册类型绑定 target line 的 detector seed event；
+  更深语义检查继续逐类补。
 
 ## 校验
 

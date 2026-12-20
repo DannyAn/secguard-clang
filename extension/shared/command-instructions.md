@@ -1089,8 +1089,9 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
       include `program_entities` and `supporting_evidence`; the verifier now
       binds `verdict_fact` refs to the finding's persisted facts, `graph_edge`
       refs to real SGRE edges, and `macro`/`field`/`global_array` refs to parsed
-      or indexed declarations. A fabricated ref/entity fails; a validator must
-      not invent IDs/refs. If a validator reports `claims_contradicting > 0`,
+      or indexed declarations. The verifier also requires the target to carry
+      its detector seed event; UAF/double-free re-check the free/use CFG path.
+      A fabricated ref/entity fails; a validator must not invent IDs/refs. If a validator reports `claims_contradicting > 0`,
       include that fact in the observations table; verification results never
       override the validation verdict or the strict export gate.
 
