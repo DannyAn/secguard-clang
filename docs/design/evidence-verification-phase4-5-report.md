@@ -53,9 +53,9 @@ for (input_pointer = input; *input_pointer; input_pointer++)  // 982
    仍需 AI 研判（本项目无 LLM 可调用），未纳入本次对照。
 2. **TP/FP 精度/召回未做全量人工标注**。上述 cJSON 误报是验证器抓到的具体证据；redis 35 条的
    fact 级验证通过 ≠ 语义级 TP/FP 确认，逐条语义确认需人工标注样本（issue §11.3 的完整要求）。
-3. `null_reachability` 是**源码顺序的重赋值 kill 启发式**（覆盖直线 kill 与 for-init），不是完整
-   copy/kill 数据流（跨分支/别名 kill 属后续 P1 剩余）。
-4. 未引入 SMT 求解器（P2）；未接入 CBMC/Frama-C（P3）。
+3. `null_reachability` 已升级为 **CFG 路径敏感 kill**（复用 `ReachesAvoiding`；issue #367 修复）：
+   条件分支内的重赋值不再被当作必然 kill。完整 copy/kill 数据流（跨别名 kill）仍属后续 P1 剩余。
+4. SMT 求解器（P2）与 CBMC/Frama-C（P3）**已判定不做**（见 Phase 5 表）。
 
 ---
 
@@ -65,11 +65,24 @@ for (input_pointer = input; *input_pointer; input_pointer++)  // 982
 |---|---|---|
 | P0 | Claim Schema + 独立 Fact/Constraint Verifier + Shadow Mode | ✅ 已交付（#360/#364） |
 | P1（首项） | guard 支配性约束 | ✅ 已交付（#363） |
-| P1（数据流） | null-source 可达性约束 | ✅ 已交付（本 PR） |
+| P1（数据流） | null-source 可达性约束 | ✅ 已交付（#365；#367 升级为 CFG 路径敏感） |
 | P1（剩余） | 完整 copy/kill 数据流、buffer-overflow 符号区间（复用 `runDataflow`/`runRangeDataflow`，把 per-scan 瞬态证明落成可查询事实层） | ⬜ 待做 |
-| P2 | SMT 求解器（Z3/CVC5）：整数范围、数组边界、指针偏移、路径约束；正确处理 SAT/UNSAT/UNKNOWN/超时 | ⬜ 待做（需选型） |
-| P3 | CBMC / Frama-C / ACSL / WP 集成（需证明价值，不破坏无需完整编译即可扫描） | ⬜ 待做 |
+| P2 | ~~SMT 求解器（Z3/CVC5）~~ | ❌ **已判定不做**（2026-12，issue #356 评论最终结论） |
+| P3 | ~~CBMC / Frama-C / ACSL / WP 集成~~ | ❌ **已判定不做**（同上） |
 | Phase 4 完整 | 带人工标注的 TP/FP precision/recall 对照（含 suspected/possible 全量） | ⬜ 待做（需标注样本） |
+| AI 闭环 | claim 提交入口（MCP 工具 + 指令）、stance 方向语义、验证结果持久化 | ✅ 已交付（#367） |
+
+**P2 不做的四条依据**（基于真实代码评估，非"暂不强制"）：
+
+1. **语义断层**：secguard 事实来自 tree-sitter 语法 AST，不是语义 C 前端；SMT 需要的精确
+   内存模型/整型提升/UB/指针别名语义在语法 AST 上自建必然 unsound。
+2. **交付破坏**：Z3/CVC5 是 CGO 重型依赖，破坏 5 平台 musl-static 单二进制发布。
+3. **边际价值低**：现有 range_flow 区间分析 + RangeOOBFilter/RangeFilter 已覆盖 SMT 要解决的
+   实用情形；SMT 的增量价值集中在非线性约束——那正是语义断层最严重处。
+4. **最大隐患**：一个 unsound 的"已证明"比不证明更危险（验证器是安全关键组件）。
+
+**P3 不做**：CBMC/Frama-C 需全量编译/预处理，直接违背"无需完整编译即可扫描"的核心能力，
+且是独立工具链、不可嵌入——引入等于把 secguard 变成 CBMC 的壳，价值为零。
 
 **不改变生产告警门禁**：现有 `findings.validation_status` / `strict` 导出门禁保持不变，验证内核
 继续以 Shadow Mode 旁路运行，直到 P1 剩余 + Phase 4 完整对照证明其相对现有架构更可靠
