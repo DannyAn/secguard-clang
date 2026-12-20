@@ -12,7 +12,6 @@ PKG_VERSION="$(cat "$PKG_DIR/VERSION" 2>/dev/null || echo unknown)"
 
 TARGET="all"
 PREFIX=""
-BIN_DIR=""
 YES=false
 
 usage() {
@@ -23,7 +22,6 @@ Usage: uninstall.sh [options]
 Options:
   --target <opencode|opencode-nga|claude-code|claude-cac|dsh|all>  Target platform (default: all)
   --prefix <path>                      Override install root
-  --bin-dir <path>                     Binary install dir (default: ~/.local/bin)
   --yes, -y                            Skip confirmation prompts
   --help, -h                           Show this help
 
@@ -32,7 +30,6 @@ Environment overrides:
   CLAUDE_DIR     Default: ~/.claude
   CAC_DIR        Default: ~/.cac
   DSH_HOME       Default: ~/.dsh
-  BIN_DIR        Default: ~/.local/bin
 EOF
 }
 
@@ -42,8 +39,9 @@ while [ $# -gt 0 ]; do
         --target=*)  TARGET="${1#--target=}"; shift ;;
         --prefix)    PREFIX="$2"; shift 2 ;;
         --prefix=*)  PREFIX="${1#--prefix=}"; shift ;;
-        --bin-dir)   BIN_DIR="$2"; shift 2 ;;
-        --bin-dir=*) BIN_DIR="${1#--bin-dir=}"; shift ;;
+        --bin-dir|--bin-dir=*)
+            echo "ERROR: --bin-dir is intentionally unsupported. secguard is only inside each plugin's own bin/ directory." >&2
+            exit 2 ;;
         --yes|-y)    YES=true; shift ;;
         --help|-h)   usage; exit 0 ;;
         *)           echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -54,7 +52,6 @@ OC_PREFIX="${PREFIX:-${OPENCODE_DIR:-$HOME/.config/opencode}}"
 CC_PREFIX="${PREFIX:-${CLAUDE_DIR:-$HOME/.claude}}"
 CAC_PREFIX="${PREFIX:-${CAC_DIR:-$HOME/.cac}}"
 DSH_PREFIX="${PREFIX:-${DSH_HOME:-$HOME/.dsh}}"
-[ -z "$BIN_DIR" ] && BIN_DIR="${BIN_DIR_ENV:-$HOME/.local/bin}"
 OC_MANIFEST="$OC_PREFIX/.secguard-install-manifest"
 OC_NGA_MANIFEST="$OC_PREFIX/.secguard-install-manifest-nga"
 CC_MANIFEST="$CC_PREFIX/.secguard-install-manifest"
@@ -69,31 +66,31 @@ echo "========================================================"
 case "$TARGET" in
     opencode)
         sg_cleanup_legacy_flat "$OC_PREFIX" "$PKG_DIR"
-        sg_uninstall_platform "opencode" "$OC_PREFIX" "$BIN_DIR" "$OC_MANIFEST" "$yes_flag"
+        sg_uninstall_platform "opencode" "$OC_PREFIX" "$OC_MANIFEST" "$yes_flag"
         ;;
     opencode-nga)
         sg_cleanup_legacy_flat "$OC_PREFIX" "$PKG_DIR"
-        sg_uninstall_platform "opencode-nga" "$OC_PREFIX" "$BIN_DIR" "$OC_NGA_MANIFEST" "$yes_flag"
+        sg_uninstall_platform "opencode-nga" "$OC_PREFIX" "$OC_NGA_MANIFEST" "$yes_flag"
         ;;
     claude-code)
-        sg_uninstall_platform "claude-code" "$CC_PREFIX" "$BIN_DIR" "$CC_MANIFEST" "$yes_flag"
+        sg_uninstall_platform "claude-code" "$CC_PREFIX" "$CC_MANIFEST" "$yes_flag"
         ;;
     claude-cac)
-        sg_uninstall_platform "claude-cac" "$CAC_PREFIX" "$BIN_DIR" "$CAC_MANIFEST" "$yes_flag"
+        sg_uninstall_platform "claude-cac" "$CAC_PREFIX" "$CAC_MANIFEST" "$yes_flag"
         ;;
     dsh)
-        sg_uninstall_platform "dsh" "$DSH_PREFIX" "$BIN_DIR" "" "$yes_flag"
+        sg_uninstall_platform "dsh" "$DSH_PREFIX" "" "$yes_flag"
         ;;
     all)
         sg_cleanup_legacy_flat "$OC_PREFIX" "$PKG_DIR"
-        sg_uninstall_platform "opencode" "$OC_PREFIX" "$BIN_DIR" "$OC_MANIFEST" "$yes_flag"
-        sg_uninstall_platform "opencode-nga" "$OC_PREFIX" "$BIN_DIR" "$OC_NGA_MANIFEST" "$yes_flag"
+        sg_uninstall_platform "opencode" "$OC_PREFIX" "$OC_MANIFEST" "$yes_flag"
+        sg_uninstall_platform "opencode-nga" "$OC_PREFIX" "$OC_NGA_MANIFEST" "$yes_flag"
         echo ""
-        sg_uninstall_platform "claude-code" "$CC_PREFIX" "$BIN_DIR" "$CC_MANIFEST" "$yes_flag"
+        sg_uninstall_platform "claude-code" "$CC_PREFIX" "$CC_MANIFEST" "$yes_flag"
         echo ""
-        sg_uninstall_platform "claude-cac" "$CAC_PREFIX" "$BIN_DIR" "$CAC_MANIFEST" "$yes_flag"
+        sg_uninstall_platform "claude-cac" "$CAC_PREFIX" "$CAC_MANIFEST" "$yes_flag"
         echo ""
-        sg_uninstall_platform "dsh" "$DSH_PREFIX" "$BIN_DIR" "" "$yes_flag"
+        sg_uninstall_platform "dsh" "$DSH_PREFIX" "" "$yes_flag"
         ;;
     *) echo "Unknown target: $TARGET" >&2; exit 2 ;;
 esac

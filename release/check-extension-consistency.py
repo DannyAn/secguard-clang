@@ -326,8 +326,8 @@ def check_plugin_packaging():
       uniformly — never carry a per-platform suffix (secguard-clang-claude-code
       etc.), or the command would become /secguard-clang-<platform>:secguard.
     - The bin/secguard dispatch shim templates must exist (injected at build time).
-    - The OpenCode tools must resolve the bundled bin/ (market install) before
-      falling back to PATH (non-market install).
+    - The OpenCode tools must resolve ONLY the plugin's bundled bin/; there is no
+      PATH fallback (a stale global binary must never shadow the plugin build).
     """
     for rel in (
         "opencode/package.json",
@@ -350,6 +350,10 @@ def check_plugin_packaging():
     shared = read("opencode/findSecguard.ts")
     if 'path.join(pluginDir, "bin",' not in shared:
         fail("opencode/findSecguard.ts: findSecguard no longer resolves the bundled plugin bin/ (market install would miss the binary)")
+    if 'return "secguard"' in shared or "return 'secguard'" in shared:
+        fail("opencode/findSecguard.ts: must not fall back to PATH 'secguard' (issue #294/#295)")
+    if "throw new Error" not in shared:
+        fail("opencode/findSecguard.ts: missing the explicit bundled-binary error path")
 
     for fn in os.listdir(os.path.join(EXT, "opencode", "tools")):
         if not fn.endswith(".ts"):
@@ -383,6 +387,45 @@ def check_plugin_packaging():
             )
 
     print("  plugin packaging: uniform namespace + shim templates + bundled-bin resolution")
+
+
+def check_no_global_secguard_install():
+    """Guard the no-multi-destination deployment rule (issues #294/#295).
+
+    secguard is bundled into each agent plugin's bin/ and is never installed to
+    ~/.local/bin, /usr/local/bin, or resolved from PATH. Every script that can
+    deploy or resolve it is checked so the old defect cannot come back through a
+    second, previously-missed path.
+    """
+    root = os.path.dirname(RELEASE)
+    checks = [
+        ("build.sh", ["INSTALL_DIR", "DO_INSTALL", 'cp "$OUTPUT" "$HOME/.local/bin"']),
+        ("release/install.sh.tmpl", ["install_binary()", "BIN_DIR=", "sg_resolve_bin_dir"]),
+        ("release/uninstall.sh", ["BIN_DIR=", "sg_resolve_bin_dir"]),
+        ("release/lib.sh", ["sg_resolve_bin_dir", "sg_warn_stale_system_secguard", "sg_first_writable_path_dir"]),
+        ("release/install-dsh.sh", ["must be on PATH"]),
+        ("deploy.sh", ['BIN_DIR:-$HOME/.local/bin', "INSTALL_DIR"]),
+    ]
+    for rel, patterns in checks:
+        path = os.path.join(root, rel)
+        if not os.path.isfile(path):
+            fail(f"{rel}: missing script — cannot verify the plugin-only binary rule")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        for pattern in patterns:
+            if pattern in text:
+                fail(
+                    f"{rel}: found forbidden global secguard install/resolution path {pattern!r} "
+                    "(issues #294/#295: secguard must only live in each plugin's bin/)"
+                )
+    for rel in ("extension/shared/ci/github-pr.yml", "extension/shared/ci/gitlab-mr.yml"):
+        path = os.path.join(root, rel)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        for pattern in ("/usr/local/bin", "~/.local/bin", ".local/bin/secguard"):
+            if pattern in text:
+                fail(f"{rel}: CI must run its downloaded binary by path, not install it to {pattern}")
+    print("  binary deployment: plugin-only, no ~/.local/bin or /usr/local/bin installs")
 
 
 def check_tool_arg_passing():
@@ -539,6 +582,7 @@ def main():
     check_skills()
     check_dsh_preset()
     check_plugin_packaging()
+    check_no_global_secguard_install()
     check_hint_tokens()
     check_ci_templates()
     check_writeback_contract()

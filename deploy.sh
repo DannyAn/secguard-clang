@@ -30,6 +30,8 @@ PLATFORM_OS="$(sg_detect_os)"
 PLATFORM_ARCH="$(sg_detect_arch)"
 OC_BIN_NAME="secguard-${PLATFORM_OS}-${PLATFORM_ARCH}"
 [ "$PLATFORM_OS" = "windows" ] && OC_BIN_NAME="secguard-${PLATFORM_OS}-${PLATFORM_ARCH}.exe"
+DSH_BIN_NAME="secguard"
+[ "$PLATFORM_OS" = "windows" ] && DSH_BIN_NAME="secguard.exe"
 
 OPENCODE_EXT_DIR="$OPENCODE_BASE/extensions/$PRODUCT"
 OPENCODE_PLUGIN_DIR="$OPENCODE_BASE/plugins/$PRODUCT"
@@ -371,14 +373,34 @@ install_claude_cac() {
 # ── Install DeepSeek Harness (DSH) agent preset ──────────────
 # DSH 的 preset 靠 roster 扫描 ${DSH_HOME}/.agent-presets/<id>/ 发现：目录里必须有
 # agent.cordis.yml（组合），preset.yml（展示元数据）+ skills/（技能根，组合里
-# skill-filesystem 的 baseUrl 相对本目录解析）。secguard 二进制不拷进 preset——DSH
-# 的 bash 工具直接用 PATH 上的 secguard（build_binary 已装到 $BIN_DIR）。
+# skill-filesystem 的 baseUrl 相对本目录解析）。secguard 二进制必须内置在 preset
+# 自己的 bin/ 下；不可从 PATH 解析（issue #294/#295）。
 install_dsh() {
     echo "[dsh] Preset dir: $DSH_PRESET_DIR"
     mkdir -p "$DSH_PRESET_DIR/skills"
 
     cp "$EXT_DIR/deepseek-harness/preset.yml" "$DSH_PRESET_DIR/preset.yml"
     cp "$EXT_DIR/deepseek-harness/agent.cordis.yml" "$DSH_PRESET_DIR/agent.cordis.yml"
+
+    local dsh_bin="$DSH_PRESET_DIR/bin/$DSH_BIN_NAME"
+    if [ "$BINARY_OK" = true ]; then
+        install_binary_copy "$dsh_bin"
+        echo "[dsh] Binary → $dsh_bin"
+        python3 - "$DSH_PRESET_DIR/agent.cordis.yml" "$dsh_bin" <<'PY'
+import sys
+path, binpath = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as f:
+    text = f.read()
+note = f"SecGuard CLI 使用本 preset 内置二进制：`{binpath}`（不在 PATH 上；禁止探测 PATH 或使用 PATH 上的 secguard）。"
+text = text.replace("prefix: |-\n", "prefix: |-\n      " + note + "\n", 1)
+text = text.replace("`secguard ", f'`"{binpath}" ')
+text = text.replace("`secguard`", f'`"{binpath}"`')
+with open(path, "w", encoding="utf-8") as f:
+    f.write(text)
+PY
+    else
+        echo "[dsh] WARNING: no built binary; the preset has no bundled secguard." >&2
+    fi
 
     install_skills "$DSH_PRESET_DIR/skills"
 
@@ -565,6 +587,11 @@ verify_deploy() {
             installed="$installed $CAC_PLUGIN_DIR/bin/secguard $CAC_BASE/plugins/cache/local-secguard/$PRODUCT/$VERSION/bin/secguard"
             ;;
     esac
+    case "$PLATFORM" in
+        dsh|all)
+            installed="$installed $DSH_PRESET_DIR/bin/$DSH_BIN_NAME"
+            ;;
+    esac
 
     # Word-splitting is intentional: these are absolute paths with no spaces.
     for b in $installed; do
@@ -682,7 +709,7 @@ case "$PLATFORM" in
         echo "║  DSH agent preset:"
         echo "║    $DSH_PRESET_DIR/"
         echo "║      preset.yml, agent.cordis.yml, skills/*/SKILL.md"
-        echo "║    Select 'SecGuard 安全审计' in DSH; secguard runs from PATH (dev build: $BIN_DIR/secguard)"
+        echo "║    Select 'SecGuard 安全审计' in DSH; secguard is bundled at $DSH_PRESET_DIR/bin/$DSH_BIN_NAME"
         ;;
 esac
 
@@ -815,6 +842,7 @@ case "$PLATFORM" in
         echo "  DSH preset ($DSH_PRESET_DIR):"
         check_file "$DSH_PRESET_DIR/agent.cordis.yml"
         check_file "$DSH_PRESET_DIR/preset.yml"
+        check_file "$DSH_PRESET_DIR/bin/$DSH_BIN_NAME"
         check_dir  "$DSH_PRESET_DIR/skills/null-deref"
         check_dir  "$DSH_PRESET_DIR/skills/buffer-overflow"
         check_dir  "$DSH_PRESET_DIR/skills/memory-leak"
