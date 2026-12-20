@@ -95,7 +95,7 @@ sg_select_binary() {
     # Windows 二进制带 .exe 后缀，优先匹配 .exe 再回退无后缀
     [ "$os" = "windows" ] && exts=(".exe" "")
     # 仅检查文件存在，不检查 -x 执行位：zip 解压后源二进制权限可能为 644，
-    # install_binary() 复制到目标目录后会 chmod +x，源文件无需可执行权限。
+    # 安装器复制到插件自己的 bin/ 后会 chmod +x，源文件无需可执行权限。
     local ext candidate
     for ext in "${exts[@]}"; do
         candidate="$pkg_dir/secguard-${os}-${arch}${ext}"
@@ -114,93 +114,6 @@ sg_select_binary() {
     echo "Available binaries:" >&2
     ls -1 "$pkg_dir"/secguard-* "$pkg_dir"/bin/secguard-* 2>/dev/null >&2 || echo "  (none)" >&2
     return 1
-}
-
-# 判断目录是否在 PATH 上（0=在，1=不在）
-sg_on_path() {
-    local dir="$1"
-    [ -n "$dir" ] || return 1
-    case ":$PATH:" in
-        *":$dir:"*) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-# 返回 PATH 中第一个可写目录（跳过空项与当前目录 "."）；无则返回非 0
-sg_first_writable_path_dir() {
-    local dir IFS_OLD="$IFS"
-    IFS=':'
-    for dir in $PATH; do
-        [ -n "$dir" ] || continue
-        [ "$dir" = "." ] && continue
-        if [ -d "$dir" ] && [ -w "$dir" ]; then
-            echo "$dir"
-            IFS="$IFS_OLD"
-            return 0
-        fi
-    done
-    IFS="$IFS_OLD"
-    return 1
-}
-
-# 解析实际安装的 bin 目录（默认 ~/.local/bin，永不装系统路径；目标不可写时回退）。
-# 根因修复：默认不再装到 /usr/local/bin——系统路径里的旧 secguard 会与插件内置
-# 的 secguard 冲突（issue #267）。不可写时回退到用户可写目录。
-# 用法：sg_resolve_bin_dir <bin_dir>；stdout 输出最终目录
-sg_resolve_bin_dir() {
-    local bin_dir="$1"
-    local uid
-    uid=$(id -u 2>/dev/null || echo 1)
-    if [ -w "$bin_dir" ] || [ "$uid" -eq 0 ]; then
-        echo "$bin_dir"
-        return 0
-    fi
-    # 默认目录不可写且非 root：回退到用户可写目录。
-    # 1) ~/.local/bin 可写且在 PATH 上 → 用它（标准位置，新 shell 可解析）
-    # 2) PATH 中第一个可写目录 → 用它（当前与未来 shell 均可解析）
-    # 3) 兜底 ~/.local/bin（调用方需给出 PATH 警告）
-    if sg_on_path "$HOME/.local/bin" && [ -w "$HOME/.local/bin" ]; then
-        echo "$HOME/.local/bin"
-        return 0
-    fi
-    local dir
-    if dir=$(sg_first_writable_path_dir); then
-        echo "$dir"
-        return 0
-    fi
-    echo "$HOME/.local/bin"
-}
-
-# 检测并警告系统路径里的旧 secguard（issue #267）：系统路径里的旧二进制会与插件
-# 内置 secguard 冲突，且往往被 PATH 优先解析，导致运行时拿到过期版本。
-# 用法：sg_warn_stale_system_secguard <当前安装目录>
-sg_warn_stale_system_secguard() {
-    local current_bin_dir="$1"
-    local sys_bin
-    for sys_bin in /usr/local/bin/secguard /usr/bin/secguard /opt/homebrew/bin/secguard; do
-        [ -f "$sys_bin" ] || continue
-        [ "$sys_bin" = "$current_bin_dir/secguard" ] && continue
-        echo ""
-        echo "⚠  WARNING: found a system-path secguard: $sys_bin"
-        echo "   It may shadow the plugin's secguard (an older version). Remove it with:"
-        echo "       sudo rm -f \"$sys_bin\""
-    done
-}
-
-# 若目录不在 PATH 上，打印醒目的可操作告警
-# 用法：sg_warn_if_not_on_path <dir>
-sg_warn_if_not_on_path() {
-    local dir="$1"
-    sg_on_path "$dir" && return 0
-    echo ""
-    echo "[binary] ⚠  WARNING: '$dir' is NOT on your PATH"
-    echo "[binary]     'secguard' will not be found in new shells (and by the AI agent)."
-    echo "[binary]     Fix it now with one of:"
-    echo "[binary]       echo 'export PATH=\"$dir:\$PATH\"' >> ~/.bashrc    # bash"
-    echo "[binary]       echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc     # zsh"
-    echo "[binary]     or, for this shell only:"
-    echo "[binary]       export PATH=\"$dir:\$PATH\""
-    echo ""
 }
 
 # 写安装清单 manifest
@@ -706,14 +619,13 @@ sg_confirm_action() {
 }
 
 # 核心卸载逻辑
-# 用法：sg_uninstall_platform <platform> <prefix> <bin_dir> <manifest_path> <yes>
+# 用法：sg_uninstall_platform <platform> <prefix> <manifest_path> <yes>
 # platform: opencode | opencode-nga | claude-code | claude-cac | all
 sg_uninstall_platform() {
     local platform="$1"
     local prefix="$2"
-    local bin_dir="$3"
-    local manifest_path="$4"
-    local yes="${5:-false}"
+    local manifest_path="$3"
+    local yes="${4:-false}"
     local oc_prefix cc_prefix cac_prefix dsh_prefix
     oc_prefix="${OC_PREFIX:-$HOME/.config/opencode}"
     cc_prefix="${CC_PREFIX:-$HOME/.claude}"
@@ -739,11 +651,8 @@ sg_uninstall_platform() {
         *) echo "Unknown platform: $platform" >&2; return 1 ;;
     esac
 
-    # 二进制：仅 all 卸载时删除（避免单平台卸载误删仍被其它平台使用的二进制）
-    if [ "$platform" = "all" ]; then
-        [ -f "$bin_dir/secguard" ] && to_delete+=("$bin_dir/secguard")
-        [ -f "$bin_dir/secguard.exe" ] && to_delete+=("$bin_dir/secguard.exe")
-    fi
+    # secguard 只随插件目录存在；清理插件目录即可清理内置二进制。
+    # 这里不再触碰 ~/.local/bin 或任何系统 PATH。
 
     # 过滤不存在的项，避免 rm 报错
     local existing=()
@@ -818,13 +727,12 @@ sg_uninstall_platform() {
 }
 
 # 核心验证逻辑
-# 用法：sg_verify_platform <platform> <prefix> <bin_dir> <pkg_version>
+# 用法：sg_verify_platform <platform> <prefix> <pkg_version>
 # 全通过返回 0，否则返回 1
 sg_verify_platform() {
     local platform="$1"
     local prefix="$2"
-    local bin_dir="$3"
-    local pkg_version="$4"
+    local pkg_version="$3"
     local oc_prefix cc_prefix cac_prefix
     oc_prefix="${OC_PREFIX:-$HOME/.config/opencode}"
     cc_prefix="${CC_PREFIX:-$HOME/.claude}"
@@ -857,22 +765,24 @@ sg_verify_platform() {
     echo "Verifying installation (platform: $platform, version: $pkg_version)"
     echo "─────────────────────────────────────────────────────────"
 
-    # 二进制检查（Windows 用 .exe 后缀）。bin_dir 可能回退到用户目录，
-    # 用 sg_resolve_bin_dir 解析实际安装位置，避免回退场景误报 missing。
-    local resolved_bin_dir
-    resolved_bin_dir=$(sg_resolve_bin_dir "$bin_dir")
-    local bin="$resolved_bin_dir/secguard"
-    [ -f "$resolved_bin_dir/secguard.exe" ] && bin="$resolved_bin_dir/secguard.exe"
-    if [ -f "$bin" ] && [ -x "$bin" ]; then
-        sg_check ok "Binary exists and executable: $bin"
-        if "$bin" --version 2>/dev/null | grep -q "$pkg_version"; then
-            sg_check ok "Binary version matches: $pkg_version"
+    local host_os host_arch bin_ext
+    host_os=$(sg_detect_os)
+    host_arch=$(sg_detect_arch)
+    if [ "$host_os" = "windows" ]; then bin_ext=".exe"; else bin_ext=""; fi
+
+    sg_check_binary() {
+        local label="$1" bin="$2"
+        if [ -f "$bin" ] && [ -x "$bin" ]; then
+            sg_check ok "$label: $bin"
+            if "$bin" --version 2>/dev/null | grep -q "$pkg_version"; then
+                sg_check ok "$label version matches: $pkg_version"
+            else
+                sg_check fail "$label version mismatch (expected $pkg_version)"
+            fi
         else
-            sg_check fail "Binary version mismatch (expected $pkg_version)"
+            sg_check fail "$label missing or not executable: $bin"
         fi
-    else
-        sg_check fail "Binary missing or not executable: $bin"
-    fi
+    }
 
     # OpenCode 检查
     if [ "$platform" = "all" ] || [ "$platform" = "opencode" ]; then
@@ -884,6 +794,7 @@ sg_verify_platform() {
         [ -f "$oc_dir/commands/secguard.md" ] && sg_check ok "commands/secguard.md" || sg_check fail "commands/secguard.md"
         [ -f "$oc_dir/agents/security-auditor.md" ] && sg_check ok "agents/security-auditor.md" || sg_check fail "agents/security-auditor.md"
         sg_check_skills "$oc_dir/skills"
+        sg_check_binary "OpenCode plugin binary" "$oc_dir/bin/secguard-${host_os}-${host_arch}${bin_ext}"
         if python3 -c "
 import json, os
 base = '''$oc_prefix'''
@@ -912,6 +823,7 @@ raise SystemExit(0 if plugin_ref in specs else 1)
         [ -f "$nga_dir/commands/secguard.md" ] && sg_check ok "commands/secguard.md" || sg_check fail "commands/secguard.md"
         [ -f "$nga_dir/agents/security-auditor.md" ] && sg_check ok "agents/security-auditor.md" || sg_check fail "agents/security-auditor.md"
         sg_check_skills "$nga_dir/skills"
+        sg_check_binary "OpenCode-NGA plugin binary" "$nga_dir/bin/secguard-${host_os}-${host_arch}${bin_ext}"
     fi
 
     # ClaudeCode 检查（官方插件方式：~/.claude/plugins/，非 skills/）
@@ -930,6 +842,8 @@ raise SystemExit(0 if plugin_ref in specs else 1)
             sg_check fail "Permissions not fully merged in settings.json"
         fi
         local cc_cache_dir="$cc_prefix/plugins/cache/local-secguard/secguard-clang/$pkg_version"
+        sg_check_binary "ClaudeCode plugin binary" "$cc_dir/bin/secguard${bin_ext}"
+        sg_check_binary "ClaudeCode cache binary" "$cc_cache_dir/bin/secguard${bin_ext}"
         [ -f "$cc_cache_dir/codeagent-extension.json" ] && sg_check ok "cache codeagent-extension.json" || sg_check fail "cache codeagent-extension.json"
         [ -f "$cc_dir/codeagent-extension.json" ] && sg_check ok "codeagent-extension.json" || sg_check fail "codeagent-extension.json"
         python3 -c "
@@ -969,6 +883,7 @@ sys.exit(1)
         [ -f "$cac_cache_dir/agents/security-auditor.md" ] && sg_check ok "agents/security-auditor.md" || sg_check fail "agents/security-auditor.md"
         [ -f "$cac_cache_dir/hooks/hooks.json" ] && sg_check ok "hooks/hooks.json" || sg_check fail "hooks/hooks.json"
         sg_check_skills "$cac_cache_dir/skills"
+        sg_check_binary "ClaudeCAC plugin binary" "$cac_cache_dir/bin/secguard${bin_ext}"
         if sg_check_permissions_merged "$cac_prefix/settings.json" 2>/dev/null; then
             sg_check ok "Permissions merged in settings.json"
         else

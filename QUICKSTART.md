@@ -69,15 +69,15 @@ unzip secguard-clang-plugins-0.8.0.zip
 git clone https://github.com/DannyAn/secguard-clang.git
 cd secguard-clang
 
-# 构建二进制 + 安装扩展
-./build.sh --install
-
-# 或只构建二进制
+# 构建独立 CLI 二进制（不安装到 PATH）
 ./build.sh              # → bin/secguard
 
 # 构建发行包
 ./build.sh --package
 ```
+
+> `secguard` 二进制不安装到 `~/.local/bin` 等 PATH 目录；Agent 扩展各自在插件目录的
+> `bin/` 下内置一份，运行时只从插件目录解析。
 
 开发模式快速部署（构建 + 装到用户级配置目录）：
 
@@ -94,8 +94,10 @@ cd secguard-clang
 ### 2.4 DeepSeek Harness（DSH）
 
 ```bash
-# 1) 确保 secguard 在 PATH 上（见 2.1/2.2）
-# 2) 安装 DSH preset（组合 + 24 个 skill → ~/.dsh/.agent-presets/secguard/）
+# 1) 先构建二进制（DSH preset 会把它内置到自己的 bin/，不依赖 PATH）
+./build.sh
+
+# 2) 安装 DSH preset（组合 + 24 个 skill + 内置 secguard → ~/.dsh/.agent-presets/secguard/）
 ./release/install-dsh.sh
 
 # 3) 在 DSH 里选择「SecGuard 安全审计」preset，然后对话：
@@ -242,12 +244,13 @@ SARIF + Markdown 报告
 
 ## 7. 故障排除
 
-### 7.1 `secguard` 命令不存在
+### 7.1 `secguard` 命令不存在 / 版本不对
 
-```bash
-which secguard            # 应输出 ~/.local/bin/secguard 或 bin/secguard
-# 若为空，重新安装（2.1）或重新构建（2.2）
-```
+Agent 扩展不会把 `secguard` 安装到 PATH；每个插件自己的 `bin/` 下带一份，运行时只从
+插件目录解析。请重新运行 `./deploy.sh <platform>` 或重新安装插件，不要用
+`~/.local/bin/secguard` 兜底。若要使用独立 CLI，请直接运行仓库/发行包里的二进制
+（例如 `./bin/secguard` 或包根目录的 `secguard-<os>-<arch>`），不要把它再复制到
+`~/.local/bin` 或 `/usr/local/bin`。
 
 ### 7.2 构建失败：CGO 相关
 

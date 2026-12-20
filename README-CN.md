@@ -113,7 +113,8 @@ code(); // secguard-disable-line: buffer-overflow
 curl -L https://github.com/DannyAn/secguard-clang/releases/latest/download/secguard-0.8.0.zip -o secguard.zip
 unzip secguard.zip
 
-# 安装到所有受支持的 Agent 环境 + CLI 二进制
+# 安装所有受支持的 Agent 环境（每个插件自带 secguard；
+# 安装器不写 ~/.local/bin 或任何 PATH 目录）
 ./install.sh
 
 # 或只安装某一个环境
@@ -134,10 +135,9 @@ unzip secguard.zip
 ```bash
 git clone https://github.com/DannyAn/secguard-clang.git
 cd secguard-clang
-./build.sh                 # 构建二进制 → bin/secguard
-./build.sh --install       # 安装二进制 → ~/.local/bin
+./build.sh                 # 构建独立 CLI 二进制 → bin/secguard（不安装到 PATH）
 ./build.sh --package       # 构建发布包
-./deploy.sh all            # 构建并安装 Agent 扩展
+./deploy.sh all            # 构建并安装 Agent 扩展（每个插件自带 secguard）
 ```
 
 `./deploy.sh` 支持 `opencode`、`opencode-nga`、`claude-code`、`claude-cac`、`dsh` 或 `all`，并可用 `--no-binary` 跳过二进制构建。
@@ -145,7 +145,8 @@ cd secguard-clang
 ### DeepSeek Harness
 
 ```bash
-./release/install-dsh.sh
+./deploy.sh dsh                 # 构建二进制并内置到 preset
+# 或：./build.sh && ./release/install-dsh.sh
 ```
 
 然后在 DeepSeek Harness 中选择 **SecGuard Security Audit** preset。
@@ -179,7 +180,9 @@ OpenCode 用 `/`，Claude Code / Claude CAC 用 `:`——即 `/secguard-clang/se
 出现」的候选——适合检视一个变更集，而不会把历史问题重新翻出来。不在 git 仓库里时它们会直接
 报错，而不是悄悄降级成全量扫描。
 
-或直接使用 CLI（很少需要——主要用于 CI 与脚本）：
+或直接使用独立 CLI（很少需要——主要用于 CI 与脚本）。
+请按二进制路径运行（例如发行包根目录的 `./secguard-darwin-arm64`，或源码构建后的
+`./bin/secguard`）；它不会安装到 `~/.local/bin` 或 `/usr/local/bin`。
 
 ```bash
 secguard scan ./src        # 索引 + 建图 + 检测 + 收敛 + 自动确认 + 候选
