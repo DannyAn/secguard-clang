@@ -526,3 +526,126 @@ func TestVerifyNullReachabilityForCondDerefKilledByInit(t *testing.T) {
 }
 
 func claimPtr(c Claim) *Claim { return &c }
+
+// --- issue #367 follow-up (DeepSeek-V4.1-Flash re-review): the positive
+// constraint checks (null reachability, boundary) must be stance-oriented just
+// like the counter-evidence checks, and a dismissal with no machine-checkable
+// basis must never verify. ---
+
+// TestVerifyNullReachabilityAbsentStance covers both orientations of the null
+// path for a defect_absent (dismissal) claim: a live null path OVERTURNS the
+// dismissal (REFUTED / supports_finding), while a fully-killed null path
+// SUPPORTS it (VERIFIED / against_finding). The pre-fix behavior read a live
+// null path as "supported" — the direction-inversion bug this pins.
+func TestVerifyNullReachabilityAbsentStance(t *testing.T) {
+	// Reaches: f has a NULL source that reaches the deref (no kill).
+	root := t.TempDir()
+	src := "int f(void) {\n    int *p = NULL;\n    return *p;\n}\n"
+	srcPath := filepath.Join(root, "na.c")
+	if err := os.WriteFile(srcPath, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(context.Background(), filepath.Join(root, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	t.Cleanup(func() { s.Close() })
+	fileID, _ := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(src)), LOC: 4})
+	_, _ = s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 4})
+	insertNullEvents(t, s, fileID, 2, 3, "p")
+
+	reaches := Claim{ClaimID: "abs-reaches", VulnType: "null-deref", Stance: StanceDefectAbsent,
+		Target: Target{File: srcPath, Function: "f", Line: 3, Variable: "p", Statement: "return *p;"}}
+	res := New(s, srcPath).Verify(context.Background(), &reaches)
+	if res.State != StateRefuted {
+		t.Fatalf("null reaches + defect_absent: state = %s, want REFUTED (dismissal overturned); checks = %+v", res.State, res.Checks)
+	}
+	if res.FindingDirection != DirectionSupportsFinding {
+		t.Fatalf("null reaches + defect_absent: direction = %s, want supports_finding", res.FindingDirection)
+	}
+
+	// Killed: the null is overwritten before the deref → the dismissal holds.
+	root2 := t.TempDir()
+	src2 := "int f(int *input) {\n    int *p = NULL;\n    p = input;\n    return *p;\n}\n"
+	srcPath2 := filepath.Join(root2, "nk.c")
+	if err := os.WriteFile(srcPath2, []byte(src2), 0644); err != nil {
+		t.Fatal(err)
+	}
+	d2, err := db.Open(context.Background(), filepath.Join(root2, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2 := db.NewStore(d2)
+	t.Cleanup(func() { s2.Close() })
+	fileID2, _ := s2.InsertFile(context.Background(), &db.File{Path: srcPath2, Checksum: sha256Hex([]byte(src2)), LOC: 5})
+	_, _ = s2.InsertFunction(context.Background(), &db.Function{FileID: fileID2, Name: "f", StartLine: 1, EndLine: 5})
+	insertNullEvents(t, s2, fileID2, 2, 4, "p")
+
+	killed := Claim{ClaimID: "abs-killed", VulnType: "null-deref", Stance: StanceDefectAbsent,
+		Target: Target{File: srcPath2, Function: "f", Line: 4, Variable: "p", Statement: "return *p;"}}
+	res2 := New(s2, srcPath2).Verify(context.Background(), &killed)
+	if res2.State != StateVerified {
+		t.Fatalf("null killed + defect_absent: state = %s, want VERIFIED (dismissal holds); checks = %+v", res2.State, res2.Checks)
+	}
+	if res2.FindingDirection != DirectionAgainstFinding {
+		t.Fatalf("null killed + defect_absent: direction = %s, want against_finding", res2.FindingDirection)
+	}
+}
+
+// TestVerifyVacuousDismissalUnsupported pins the anti-vacuous guard: a
+// defect_absent claim on a vulnerability type the kernel cannot constrain (and
+// with no counter-evidence) must be UNSUPPORTED, never a silent VERIFIED
+// dismissal.
+func TestVerifyVacuousDismissalUnsupported(t *testing.T) {
+	s, srcPath := setup(t, nullDerefSrc)
+	c := Claim{ClaimID: "vac", VulnType: "hardcoded-secret", Stance: StanceDefectAbsent,
+		Target: Target{File: srcPath, Function: "f", Line: 3, Variable: "p", Statement: "return *p;"}}
+	res := New(s, srcPath).Verify(context.Background(), &c)
+	if res.State != StateUnsupported {
+		t.Fatalf("vacuous dismissal: state = %s, want UNSUPPORTED; checks = %+v", res.State, res.Checks)
+	}
+	if res.FindingDirection != DirectionInconclusive {
+		t.Fatalf("vacuous dismissal: direction = %s, want inconclusive", res.FindingDirection)
+	}
+}
+
+// TestVerifyBoundaryAbsentStance pins the stance orientation of the buffer
+// boundary check: a proven boundary violation OVERTURNS a dismissal
+// (REFUTED / supports_finding), while an in-bounds index SUPPORTS it
+// (VERIFIED / against_finding).
+func TestVerifyBoundaryAbsentStance(t *testing.T) {
+	root := t.TempDir()
+	srcPath := filepath.Join(root, "b.c")
+	if err := os.WriteFile(srcPath, []byte(bufferSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(context.Background(), filepath.Join(root, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	t.Cleanup(func() { s.Close() })
+	fileID, _ := s.InsertFile(context.Background(), &db.File{Path: srcPath, Checksum: sha256Hex([]byte(bufferSrc)), LOC: 4})
+	_, _ = s.InsertFunction(context.Background(), &db.Function{FileID: fileID, Name: "w", StartLine: 2, EndLine: 4})
+	_, _ = s.InsertFileScopeVariable(context.Background(), &db.FileScopeVariable{FileID: fileID, Name: "g_buf"})
+
+	base := Claim{ClaimID: "b-abs", VulnType: "buffer-overflow", Stance: StanceDefectAbsent,
+		Target:      Target{File: srcPath, Function: "w", Line: 3, Variable: "g_buf", Statement: "g_buf[12] = 0;"},
+		CapacityRef: &Target{File: srcPath, Line: 1}}
+
+	oob := base
+	oob.IndexExpr = "12" // 12 >= 10 → violation → dismissal overturned
+	res := New(s, srcPath).Verify(context.Background(), &oob)
+	if res.State != StateRefuted || res.FindingDirection != DirectionSupportsFinding {
+		t.Fatalf("boundary violation + defect_absent: got %s/%s, want REFUTED/supports_finding; checks=%+v", res.State, res.FindingDirection, res.Checks)
+	}
+
+	inb := base
+	inb.ClaimID = "b-abs2"
+	inb.IndexExpr = "5" // 5 < 10 → in bounds → dismissal holds
+	res2 := New(s, srcPath).Verify(context.Background(), &inb)
+	if res2.State != StateVerified || res2.FindingDirection != DirectionAgainstFinding {
+		t.Fatalf("in-bounds + defect_absent: got %s/%s, want VERIFIED/against_finding; checks=%+v", res2.State, res2.FindingDirection, res2.Checks)
+	}
+}

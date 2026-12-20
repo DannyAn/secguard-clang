@@ -146,6 +146,7 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkGuardDominance(ctx, c, file, fn, &res)
 	v.checkNullReachability(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
+	v.checkDismissalBasis(c, &res)
 	return v.finish(res)
 }
 
@@ -398,9 +399,21 @@ func (v *Verifier) checkBoundary(ctx context.Context, c *Claim, res *Result) {
 			Reason: fmt.Sprintf("capacity declaration %q has no literal [N] to compare against", capLine)})
 		return
 	}
+	// `idx >= cap` is the DEFECT-HOLDS signal (a boundary violation is proven).
+	// Orient the status to the claim's stance, exactly as null_reachability does.
 	if idx >= cap {
+		if c.Stance == StanceDefectAbsent {
+			res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckFail,
+				Reason: fmt.Sprintf("constant index %d >= capacity %d (boundary violation proven), so the dismissal is overturned", idx, cap)})
+			return
+		}
 		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckPass,
 			Reason: fmt.Sprintf("constant index %d >= capacity %d (boundary violation proven)", idx, cap)})
+		return
+	}
+	if c.Stance == StanceDefectAbsent {
+		res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckPass,
+			Reason: fmt.Sprintf("constant index %d < capacity %d (no boundary violation), so the dismissal is supported", idx, cap)})
 		return
 	}
 	res.Checks = append(res.Checks, Check{Kind: "constraint", Status: CheckFail,
@@ -431,7 +444,11 @@ func (v *Verifier) checkGuardDominance(ctx context.Context, c *Claim, file *db.F
 			Reason: fmt.Sprintf("cannot build CFG: %v", err)})
 		return
 	}
-	sink := cfg.NodeAt(c.Target.Line)
+	// Resolve the sink with column awareness, not NodeAt(line): a for-cond
+	// deref has no node of its own and NodeAt(line) would land on the init leaf
+	// (the same shape a8da6a9 fixed for null_reachability). c.Target.Column is
+	// used when present; when it is 0 derefStmtNode falls back to NodeAt(line).
+	sink := derefStmtNode(cfg, eventLoc{line: c.Target.Line, column: c.Target.Column})
 	if sink == nil {
 		res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
 			Reason: fmt.Sprintf("no CFG statement node contains sink line %d", c.Target.Line)})
@@ -566,13 +583,32 @@ func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db
 			break
 		}
 	}
-	if reached {
+	// `reached` is the DEFECT-HOLDS signal: a NULL source reaches the deref.
+	// The check status is oriented to the claim's stance — a defect_present
+	// claim is SUPPORTED by "reached" and a defect_absent (dismissal) claim is
+	// OVERTURNED by it; the converse holds when no source reaches. Orientation
+	// is what keeps a dismissal claim from reading a live null path as
+	// "supported" (issue #367 follow-up: only counterevidence/guard_dominance
+	// were stance-oriented before; the positive null path was not).
+	devHolds := reached
+
+	if devHolds {
 		method := "source-order fallback"
 		if viaCfg {
 			method = "CFG path check"
 		}
+		if c.Stance == StanceDefectAbsent {
+			res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckFail,
+				Reason: fmt.Sprintf("a NULL source at line %d reaches the dereference at line %d (%s), so the dismissal is overturned — the defect path is live", reachedSrc.line, c.Target.Line, method)})
+			return
+		}
 		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckPass,
 			Reason: fmt.Sprintf("NULL source at line %d reaches the dereference at line %d (%s: no kill intervenes on that path)", reachedSrc.line, c.Target.Line, method)})
+		return
+	}
+	if c.Stance == StanceDefectAbsent {
+		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckPass,
+			Reason: fmt.Sprintf("no NULL source reaches the dereference at line %d — every CFG path from each NULL source passes through a reassignment kill, so the dismissal is supported", c.Target.Line)})
 		return
 	}
 	res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckFail,
@@ -792,6 +828,26 @@ var constraintKinds = map[string]bool{
 	"constraint":        true, // buffer-overflow constant-index vs capacity
 	"guard_dominance":   true, // CFG dominance of a cited guard
 	"null_reachability": true, // CFG path-sensitive null-source reachability
+}
+
+// checkDismissalBasis guards against a VACUOUS dismissal: a defect_absent claim
+// asserts the finding is NOT a defect, but that assertion is only machine-
+// verifiable through a dismissal-supporting constraint — a dominating guard, an
+// unreachable NULL source, or an in-bounds index (all surfaced as a passing
+// constraint check under the defect_absent orientation of those checks). If no
+// such check passed, the dismissal is UNSUPPORTED, never VERIFIED — otherwise an
+// empty counterevidence list would silently export a false dismissal.
+func (v *Verifier) checkDismissalBasis(c *Claim, res *Result) {
+	if c.Stance != StanceDefectAbsent {
+		return
+	}
+	for _, chk := range res.Checks {
+		if constraintKinds[chk.Kind] && chk.Status == CheckPass {
+			return
+		}
+	}
+	res.Checks = append(res.Checks, Check{Kind: "dismissal_basis", Status: CheckUnsupported,
+		Reason: "defect_absent claim carries no machine-checkable dismissal basis (no dominating guard, no unreachable NULL source, no in-bounds index); it cannot be verified as a dismissal"})
 }
 
 // finish folds the check list into the aggregate state, strength, and the
