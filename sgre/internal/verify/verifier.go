@@ -151,6 +151,7 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkDeadlockCycle(ctx, c, file, fn, &res)
 	v.checkFormatString(ctx, c, file, fn, &res)
 	v.checkHardcodedSecret(ctx, c, file, fn, &res)
+	v.checkStackAddressEscape(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
 	v.checkDivideByZero(ctx, c, file, fn, &res)
 	v.checkDismissalBasis(c, &res)
@@ -995,6 +996,7 @@ var constraintKinds = map[string]bool{
 	"deadlock_cycle":           true, // persisted LOCK_ORDER cycle
 	"format_string_arg":        true, // non-literal format argument at the target call
 	"hardcoded_secret_literal": true, // claimed secret literal exists at target line
+	"stack_escape_source":      true, // address of a caller-frame local escapes
 }
 
 // checkDismissalBasis guards against a VACUOUS dismissal: a defect_absent claim
