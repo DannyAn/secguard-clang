@@ -552,6 +552,13 @@ func (s *mockStore) CountCandidateVerdictsByType(ctx context.Context, scanID str
 	return out, nil
 }
 
+func (s *mockStore) UpsertVerificationResult(ctx context.Context, r *db.VerificationResult) (int64, error) {
+	return 0, nil
+}
+func (s *mockStore) ListVerificationResults(ctx context.Context, scanID string) ([]db.VerificationResult, error) {
+	return nil, nil
+}
+
 func (s *mockStore) InsertScanStat(ctx context.Context, stat *db.ScanStat) (int64, error) {
 	return 0, nil
 }
