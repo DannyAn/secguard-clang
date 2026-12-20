@@ -148,6 +148,9 @@ func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	v.checkCounterevidence(ctx, c, file, fn, &res)
 	v.checkNullReachability(ctx, c, file, fn, &res)
 	v.checkLifetimeReachability(ctx, c, file, fn, &res)
+	v.checkDeadlockCycle(ctx, c, file, fn, &res)
+	v.checkFormatString(ctx, c, file, fn, &res)
+	v.checkHardcodedSecret(ctx, c, file, fn, &res)
 	v.checkBoundary(ctx, c, &res)
 	v.checkDivideByZero(ctx, c, file, fn, &res)
 	v.checkDismissalBasis(c, &res)
@@ -984,11 +987,14 @@ func findControlNode(cfg *graph.StmtCFG, line int) *graph.StmtNode {
 // constraintKinds are the check kinds that exercise a real program-constraint
 // verification (issue §6.2 CONSTRAINT_CHECKED), as opposed to fact lookups.
 var constraintKinds = map[string]bool{
-	"constraint":            true, // buffer-overflow/out-of-bounds constant-index vs capacity
-	"guard_dominance":       true, // CFG guard dominance + null-safe branch polarity
-	"null_reachability":     true, // CFG path-sensitive null-source reachability
-	"divide_by_zero":        true, // cross-assignment range interval for the divisor
-	"lifetime_reachability": true, // CFG free/use and free/free reachability
+	"constraint":               true, // buffer-overflow/out-of-bounds constant-index vs capacity
+	"guard_dominance":          true, // CFG guard dominance + null-safe branch polarity
+	"null_reachability":        true, // CFG path-sensitive null-source reachability
+	"divide_by_zero":           true, // cross-assignment range interval for the divisor
+	"lifetime_reachability":    true, // CFG free/use and free/free reachability
+	"deadlock_cycle":           true, // persisted LOCK_ORDER cycle
+	"format_string_arg":        true, // non-literal format argument at the target call
+	"hardcoded_secret_literal": true, // claimed secret literal exists at target line
 }
 
 // checkDismissalBasis guards against a VACUOUS dismissal: a defect_absent claim

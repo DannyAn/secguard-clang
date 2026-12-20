@@ -13,12 +13,15 @@ import (
 // check. Every other registered type is at least bound to its authoritative
 // detector seed event at the claimed target line.
 var constraintCoveredTypes = map[string]bool{
-	"null-deref":      true,
-	"buffer-overflow": true,
-	"out-of-bounds":   true,
-	"divide-by-zero":  true,
-	"use-after-free":  true,
-	"double-free":     true,
+	"null-deref":       true,
+	"buffer-overflow":  true,
+	"out-of-bounds":    true,
+	"divide-by-zero":   true,
+	"use-after-free":   true,
+	"double-free":      true,
+	"deadlock":         true,
+	"format-string":    true,
+	"hardcoded-secret": true,
 }
 
 // variableCentricTypes are the types whose claimed target variable is a C

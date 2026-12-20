@@ -551,13 +551,21 @@ def check_verifier_coverage():
         seed_event = f.read()
     with open(os.path.join(root, "sgre", "internal", "verify", "lifetime.go"), encoding="utf-8") as f:
         lifetime = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "deadlock.go"), encoding="utf-8") as f:
+        deadlock = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "format_string.go"), encoding="utf-8") as f:
+        format_string = f.read()
+    with open(os.path.join(root, "sgre", "internal", "verify", "hardcoded_secret.go"), encoding="utf-8") as f:
+        hardcoded_secret = f.read()
     for forbidden in ("func isNullGuard", "func pointerLike", "func reachesBySourceOrder", "func reassigns(", "func arrayCapacity(", "func identifierWord", "func functionSource", "arrayIndexRe"):
         if forbidden in verifier:
             fail(f"verifier.go: text-heuristic function {forbidden!r} regressed (issue #375)")
     for required in ("functionVariableType", "guardBranchProtects", "statementReassigns",
                      "checkDivideByZero", "arrayCapacityForTarget", "planner.RangeAt", "out-of-bounds",
-                     "checkSeedEvent", "seed_event", "checkLifetimeReachability", "lifetime_reachability"):
-        if required not in verifier + seed_event + lifetime:
+                     "checkSeedEvent", "seed_event", "checkLifetimeReachability", "lifetime_reachability",
+                     "checkDeadlockCycle", "deadlock_cycle", "checkFormatString", "format_string_arg",
+                     "checkHardcodedSecret", "hardcoded_secret_literal"):
+        if required not in verifier + seed_event + lifetime + deadlock + format_string + hardcoded_secret:
             fail(f"verifier: missing #375 verifier capability {required!r}")
     for required in ("bindVerdictFact", "bindGraphEdge", "bindProgramEntity", "evidence_fact"):
         if required not in facts:

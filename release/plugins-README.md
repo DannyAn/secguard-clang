@@ -56,7 +56,8 @@ amd64/arm64）。定制版（claude-cac / opencode-nga）另带 `codeagent-exten
   `validation` 计数与最终报告观察项中显式呈现。
 - 机器约束覆盖（#375）：null guard 支配与安全分支极性、path-sensitive null 可达性、
   buffer/out-of-bounds 常量边界、divide-by-zero 的区间分析、use-after-free/double-free 的
-  free/use 与 free/free CFG 可达性；provenance 绑定到持久化 verdict facts / SGRE graph /
+  free/use 与 free/free CFG 可达性、deadlock 的 LOCK_ORDER 环、format-string 的非字面量
+  格式参数、hardcoded-secret 的字面量；provenance 绑定到持久化 verdict facts / SGRE graph /
   macro / field / global_array。其余注册类型绑定 target line 的 detector seed event；
   更深语义检查继续逐类补。
 
