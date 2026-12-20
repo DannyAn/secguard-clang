@@ -51,8 +51,7 @@ A data-representation candidate has:
 - **data_representation_mismatch**: a `qsort`/`bsearch` call whose base element
   representation differs from how the comparator casts its `void *` parameter —
   the detail names the comparator, the base variable with its true element type
-  (`expected`, e.g. `char`), and the comparator's cast target (`actual`,
-  e.g. `char **`)
+  (e.g. `char`), and the comparator's cast target (`cast@`, e.g. `char **`)
 - **call_path**: the function is reachable from an entry point
 
 Pointer-depth (indirection-level) mismatch is **one strong evidence signal, not
@@ -65,7 +64,7 @@ the same pattern.
 
 | Token | Meaning | Your action |
 |-------|---------|-------------|
-| `cast@<type>` | the comparator casts its `void *` element to this type | judge that interpretation against the sort base's TRUE element type (from `expected@` / the call-site `Source`), never against the cast in isolation |
+| `cast@<type>` | the comparator casts its `void *` element to this type | judge that interpretation against the sort base's TRUE element type (named in the `cast@` Verdict Facts detail, or the call-site `Source`), never against the cast in isolation |
 
 The pair (call-site base element type, comparator cast) is the whole verdict;
 `cast@` names the comparator's interpretation, and the `Source` column shows the
@@ -82,10 +81,10 @@ The pair (call-site base element type, comparator cast) is the whole verdict;
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.

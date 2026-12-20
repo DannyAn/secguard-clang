@@ -30,11 +30,9 @@ An invalid-free candidate has:
 
 Every `pointee@` shape is machine-proved (AST + local/global census + alias
 analysis), so the pipeline auto-confirms it. Your role is to verify the
-statement matches — in particular, a macro-wrapped argument (a `FREE(p)` whose
-`#define` expands to `free(p)` but where `p` is actually a cast of a heap
-pointer) is the one shape to check against `## Macro Definition` before
-confirming. `base@` names the heap base of an offset pointer: it confirms the
-`free` releases an interior pointer, not the base — read it, don't re-derive it.
+statement matches. `base@` names the heap base of an offset pointer: it confirms
+the `free` releases an interior pointer, not the base — read it, don't re-derive
+it.
 
 > **Only a PROVEN non-heap argument is reported.** `free(ptr)` (a plain pointer
 > variable) and `free(p + 4)` where `p`'s pointee is UNKNOWN (not a malloc base,
@@ -56,10 +54,10 @@ confirming. `base@` names the heap base of an offset pointer: it confirms the
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -69,17 +67,15 @@ the embedded section and the indexed lookup.
 | Condition | Classification |
 |-----------|---------------|
 | `pointee@stack` / `pointee@global-array` / `pointee@heap-offset` (the pipeline proved the argument is non-heap or interior) | **confirmed** |
-| a macro-wrapped argument whose expansion casts a genuine heap pointer (`free((T*)heap_ptr)`) | **false-positive** |
 | `free(ptr)` on a plain pointer variable | **false-positive** (the detector never emits it) |
 
 The pipeline already proved the argument is not a heap base pointer, so the
-`pointee@` row is a confirm. The only real review risk is a function-like macro
-whose argument is a cast of a heap base: read `## Macro Definition` before
-confirming such a case.
+`pointee@` row is a confirm.
 
 ### Common False Positives
-- A macro `FREE(p)` that expands to `free((void*)p)` where `p` is actually a
-  heap base — the cast must not be read as "address of a local"
+- The detector does not expand freeing macros: a `FREE(p)` call is only a
+  candidate when `FREE` itself is a declared deallocator, and
+  `free((T*)heap_ptr)` is suppressed
 - A cast-wrapped legitimate heap pointer alias (rare)
 - `free(NULL)` and `free(ptr)` are already suppressed at the detector
 

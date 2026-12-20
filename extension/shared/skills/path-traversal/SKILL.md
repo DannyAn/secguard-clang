@@ -25,8 +25,8 @@ A path-traversal candidate has:
 - **taint_source** (when the pipeline proved it): a user-controlled value
   (getenv / argv / recv / scanf / fgets …) reaches the path argument
 - **callsite_census** (when the path argument is a function parameter): the
-  in-tree call-site argument census for that parameter — `all-literal` means
-  every caller passes a compile-time constant
+  in-tree call-site argument census for that parameter — `all-literal`/`all-constant`
+  means every caller passes a compile-time constant or an internally-built runtime buffer
 - **callsite_list** (when the argument is a function parameter): the concrete
   in-tree call sites (`literal`/`variable`/`tainted` @ file:line, bounded) — the
   non-constant callers to inspect, no grep needed
@@ -47,7 +47,7 @@ out-of-tree writer, or an external-ABI parameter with no in-tree caller).
 | Token | Meaning | Your action |
 |-------|---------|-------------|
 | `path-arg@<expr>` | the path argument expression — the traversal root | judge whether a caller can inject `../` segments; pair with `callsites@` when the argument is a parameter |
-| `callsites@<census>` | the in-tree call-site census for the path parameter | `N:all-literal` = every in-tree caller passes a compile-time constant → **dismissed**; `N:K-literal,J-var` = the var/tainted callers are where attacker input could enter → inspect those callers before confirming; token absent = no in-tree call site binds the parameter (an external TU may call it) |
+| `callsites@<census>` | the in-tree call-site census for the path parameter | `N:all-literal` = every in-tree caller passes a compile-time constant → **dismissed**; `N:all-constant` = every caller passes a constant or an internally-built runtime buffer (fixed snprintf format, integer conversions only) → **dismissed**; `N:K-literal,J-var` = the var/tainted callers are where attacker input could enter → inspect those callers before confirming; token absent = no in-tree call site binds the parameter (an external TU may call it) |
 | `mode@<octal>` | permission_setting (CWE-732): the chmod/fchmod mode argument | the pipeline proved its other-write bit (0o002) is set |
 | `path@<literal\|var>` | permission_setting: the chmod path shape | `literal` (non-temp fixed path) → **confirmed**; `var` (variable path/fd) → suspected (umask filtering cannot be proven) |
 
@@ -59,10 +59,10 @@ visible in the Code Context. The `mode@`+`path@` pair is the separate
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -73,7 +73,7 @@ the embedded section and the indexed lookup.
 |-----------|---------------|
 | `fopen(user_input, "r")` where a taint source reaches the path | **confirmed** |
 | `fopen(path, ...)` — path is a parameter, `callsites@` shows a non-constant caller | **confirmed** (attacker-reachable via that caller) |
-| `fopen(path, ...)` — path is a parameter, `callsites@N:all-literal` | **dismissed** (every in-tree caller passes a compile-time constant) |
+| `fopen(path, ...)` — path is a parameter, `callsites@N:all-literal` or `N:all-constant` | **dismissed** (every in-tree caller passes a compile-time constant or an internally-built fixed buffer) |
 | `fopen(path, ...)` — path is a parameter with no provable tainted caller and no census | **dismissed** — reaching a path parameter does not prove the content can contain `../`; without a proven taint source (`taint_source` fragment) or a non-constant in-tree caller (`callsites@`), the traversal is unproven and the candidate is a precision false positive |
 | `fopen("/etc/config", "r")` — literal or compile-time-constant path | **false-positive** (safe) |
 | `fopen(path, ...)` — parameter whose in-tree callers pass a one-off buffer built from a fixed directory + constant name | **false-positive** (the `constant_path_proof` stage drops these; a survivor has a non-constant component) |
@@ -102,7 +102,7 @@ one to inspect.
 
 ### Common False Positives
 - Literal or compile-time-constant paths (config file paths, fixed install locations)
-- A path parameter that is always called with a trusted constant — the `callsites@N:all-literal` census settles this from the row (the pipeline drops these before they reach you; if one slips through with the census, dismiss it)
+- A path parameter that is always called with a trusted constant or an internally-built fixed buffer — the `callsites@N:all-literal` / `N:all-constant` census settles this from the row (the pipeline drops these before they reach you; if one slips through with the census, dismiss it)
 - A path parameter whose every in-tree caller passes a local buffer assembled from a fixed directory and a constant name (often via a path-building helper) — the `constant_path_proof` stage drops these before they reach you
 - A path segment derived from `basename(p)` / `strrchr(p, '/')` — the result cannot contain a directory component, so it cannot carry `../`
 - A `chmod` on a `/tmp`/`/var/tmp`/`/dev/shm` path — a temp file's permissions are not a meaningful privilege-setting defect (the detector suppresses it)

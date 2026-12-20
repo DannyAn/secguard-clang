@@ -24,7 +24,8 @@ A double-free candidate has:
 |-------|---------|-------------|
 | `free@N,M` | the two free-site lines | the ## Code Context window covers both |
 | `may-free` | the first release is conditional (a helper frees only on some paths) | the double free is possible, not must-proven |
-| `cond@<helper>` | the helper performing the conditional first release | its body decides the verdict |
+| `cond@<helper>` | the helper performing the first release — it is conditional only when `may-free` is also present | its body decides whether the release runs on all paths or only some |
+| `cross-function` | the two free sites are in different functions through a return-dangling alias | judge whether they are the same object; do not dismiss solely because the functions differ |
 | `second-callee@<file>:<line>` | the SECOND release helper's definition — its body is embedded under `## Second Callee Definition` | judge whether BOTH frees can execute on one path from the two bodies |
 
 Two unconditional `free@N,M` sites on the same object are confirmed from
@@ -39,15 +40,16 @@ reachable-both-times means confirmed.
 2. Group by variable name, and by field for field frees (so `free(p->msg)` twice is a double-free of `p->msg`, but `free(p->msg)` then `free(p->mode)` is two different objects).
 3. If a variable (or field) appears in 2+ frees, emit DOUBLE_FREE for each subsequent free.
 4. **Interprocedural global slot**: a function that frees a global array element (`free(g_items[i])`) has a release-effect summary for that global; a caller that stored an object into the slot and already released it via a release helper gets a second-free event at the cleanup CALL SITE. When the release helper frees the object only on some paths, the event carries `may_free`.
-5. A macro that also nulls its argument (`SAFE_FREE(p)`) is NOT a double-free source — after it the pointer is NULL, so a later `free(p)` is `free(NULL)`, a no-op.
+5. **Cross-function dangling return**: the same canonical object freed in two functions through a return-dangling alias produces a `cross_function: true` candidate. The two free sites can be in DIFFERENT functions; judge the alias and the two release paths, not the function boundary.
+6. A macro that also nulls its argument (`SAFE_FREE(p)`) is NOT a double-free source — after it the pointer is NULL, so a later `free(p)` is `free(NULL)`, a no-op.
 
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -61,7 +63,8 @@ the embedded section and the indexed lookup.
 | Freed twice but reassigned between frees | **false-positive** |
 | Same object released by a helper, then freed again through the global slot that still holds it (both releases run on one path) | **confirmed** |
 | Same as above but `may_free` is set (the helper frees only on some paths) | **confirmed only if the two releases can both run on one path; otherwise dismissed** — the candidate is a possible, not a proved, double free |
-| Two independent frees of a variable in DIFFERENT functions with no shared owner/slot | **dismissed** (interprocedural, different objects) |
+| Two independent frees of unrelated objects in DIFFERENT functions with no shared alias/dangling-return link | **false-positive** (different objects) |
+| Same canonical object freed in two functions through a return-dangling alias (`cross_function: true`) | **confirmed** when the alias identifies the same object and both releases can run on one path; do not dismiss solely because the frees are in different functions |
 
 ### Ownership-transfer APIs
 
@@ -116,5 +119,5 @@ free(p); p = NULL; free(p);
 | Unconditional double free | CRITICAL |
 | Conditional double free (same condition) | CRITICAL |
 | Same object released by a helper, then freed again through its global slot | HIGH (confirmed when both releases can run; `may-free` → judge) |
-| Two independent frees in different functions with no shared owner/slot | LOW (dismissed — different objects) |
+| Two independent frees of unrelated objects in different functions | LOW (dismissed — different objects) |
 | Conditional double free (mutually exclusive branches) | LOW (likely false positive) |

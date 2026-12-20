@@ -25,15 +25,16 @@ A dangerous-function candidate has:
 | `api@<fn>` | the banned function actually called | verify the Source really calls `<fn>`; a declaration/comment/`#define`/safe replacement is dismissed |
 | `size@<expr>` | the size argument of a bounded-memory call (`memcpy`/`memmove`/`memset`) | judge bounded vs the destination capacity |
 | `size-kind@<const\|var>` | const = compile-time size (usually safe, dismiss unless it provably exceeds the destination); var = the size must be checked against capacity | read the ±20 Code Context for the guard; do not read the whole file |
-| `policy@<category>` | the banned-function policy category (`banned_function`/`obsolete_api` are POLICY violations — the call itself is the finding; `assert_usage` still needs intent judgment) | the verdict is policy-driven, not a memory-safety proof |
+| `policy@<category>` | the banned-function category (`process_exit` is the policy-flagged category; `assert_usage` still needs intent judgment; there is no `banned_function` category) | the verdict is policy-driven for `process_exit`, not a memory-safety proof |
 
 ### Detection Logic
 1. Find every call to a function in the ban table
 2. The table = a built-in layered set (below), PLUS the project's
    `secguard.toml` `[banned_functions]` `names` (category `config_banned`)
 3. Emit `DANGEROUS_FUNCTION` for each call site, tagged with its category
-4. `exit` / `ExitProcess` / `pthread_exit` / `ExitThread` are only reported
-   OUTSIDE the program entry point (main/wmain/WinMain/wWinMain)
+4. `exit` / `_exit` / `ExitProcess` are only reported OUTSIDE the program entry
+   point (main/wmain/WinMain/wWinMain); `pthread_exit` / `ExitThread` are
+   reported at every call site (a thread-start-routine exit is still a policy hit)
 5. `inet_addr` with a compile-time-constant argument is suppressed (no
    injection / INADDR_NONE confusion without a runtime-controlled value)
 
@@ -41,12 +42,12 @@ A dangerous-function candidate has:
 
 | Category | Banned functions | Replacement |
 |----------|------------------|-------------|
-| `process_exit` | `exit`, `_exit`, `ExitProcess` (non-entry only); `pthread_exit`, `ExitThread` (non-entry only); `atexit`, `abort` | return / graceful shutdown / explicit release |
+| `process_exit` | `exit`, `_exit`, `ExitProcess` (non-entry only); `pthread_exit`, `ExitThread` (reported at every call site); `atexit`, `abort` | return / graceful shutdown / explicit release |
 | `stack_allocation` | `alloca` | `malloc`/`free` or a fixed-size buffer |
 | `nonlocal_jump` | `setjmp`, `longjmp` | return-value error propagation |
 | `unsafe_memory` | `memcpy`, `wmemcpy`, `memmove`, `wmemmove`, `memset` | `memcpy_s`, `memmove_s`, `memset_s`, ... |
-| `unsafe_string` | `strcpy`, `wcscpy`, `strncpy`, `wcsncpy`, `strcat`, `wcscat`, `strncat`, `wcsncat` | `strcpy_s`, `strncpy_s`, `strcat_s`, ... |
-| `unsafe_format` | `sprintf`, `swprintf`, `vsprintf`, `vswprintf`, `snprintf`, `vsnprintf` | `sprintf_s`, `snprintf_s`, `vsnprintf_s`, ... |
+| `unsafe_string` | `strcpy`, `wcscpy`, `strcat`, `wcscat` (the BOUNDED `strncpy`/`wcsncpy`/`strncat`/`wcsncat` are NOT banned) | `strcpy_s`, `strcat_s`, ... |
+| `unsafe_format` | `sprintf`, `swprintf`, `vsprintf`, `vswprintf` (the BOUNDED `snprintf`/`vsnprintf` are NOT banned) | `sprintf_s`, `vsprintf_s`, ... |
 | `unsafe_scan` | `scanf`, `wscanf`, `vscanf`, `vwscanf`, `fscanf`, `fwscanf`, `vfscanf`, `vfwscanf`, `sscanf`, `swscanf`, `vsscanf`, `vswscanf`, `gets` | the `_s` variants (`scanf_s`, `sscanf_s`, ...) / `fgets` |
 | `unchecked_conversion` | `atoi`, `atol`, `atoll`, `atof` | `strtol`, `strtoll`, `strtod` (check errno + endptr) |
 | `unsafe_alloc` | `realloc` | `malloc` + copy + `free` (project policy) |
@@ -56,22 +57,22 @@ A dangerous-function candidate has:
 | `obsolete_api_conditional` | `inet_addr` | `inet_pton` |
 | `config_banned` | project names from `[banned_functions]` | project-defined |
 
-> **Policy vs vulnerability.** `unsafe_format` bans `snprintf`/`vsnprintf` by
-> POLICY (the project mandates the `_s` twin), not because `snprintf` is a
-> memory-safety defect — a bounded `snprintf(buf, sizeof(buf), ...)` is SAFE for
-> buffer-overflow. These policy findings intentionally OVERLAP buffer-overflow /
-> injection / format-string: those answer "does THIS call overflow/inject", this
-> type answers "is a non-`_s` API used at all". Do not report a policy ban as a
-> memory-corruption defect, and do not use it to contradict a format-string
-> dismissal (a literal format is still safe from CWE-134).
+> **Policy vs vulnerability.** The `unsafe_format` ban covers the UNBOUNDED
+> `sprintf`/`swprintf`/`vsprintf`/`vswprintf`; a bounded `snprintf(buf,
+> sizeof(buf), ...)` is NOT banned (it is the safe replacement). These policy
+> findings intentionally OVERLAP buffer-overflow / injection / format-string:
+> those answer "does THIS call overflow/inject", this type answers "is a
+> non-`_s` API used at all". Do not report a policy ban as a memory-corruption
+> defect, and do not use it to contradict a format-string dismissal (a literal
+> format is still safe from CWE-134).
 
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -87,10 +88,10 @@ final verdict); you judge each row to a binary confirmed/dismissed verdict.
 | `api@<fn>` where the function is UNBOUNDED (`strcpy`/`strcat`/`sprintf`/`vsprintf`/`gets`/`scanf`) | **confirmed** — no size argument, the function is dangerous by construction (unless the Source/Code Context shows a fixed, safe destination) |
 | `api@memcpy`/`memmove`/`memset` + `size-kind@const` | **dismiss** — a compile-time-constant size is bounded; only confirm when the constant provably exceeds the destination |
 | `api@memcpy`/`memmove`/`memset` + `size-kind@var` | **judge** the bound: read the embedded Code Context ±20 lines for the guard (`if (n > cap) return;`); confirm when the size is caller-controlled and unguarded, dismiss when guarded or the destination is clearly larger |
-| A call to `assert` (`assert_usage`) | **judge** — whether it guards caller input (defect) vs an internal invariant (fine) |
-| `policy@process_exit` (`abort` / `exit` / `_exit` / thread exit, non-entry) | **judge** — a coding-policy violation, not an exploitable security defect (issue #263): confirm at LOW when the guideline genuinely bans the call, dismiss when the context is the intended control flow (a fail-stop invariant branch the detector could not name-match); never HIGH |
+| A call to `assert` (`assert_usage`) | **judge** — the detector emits only asserts that directly check a caller parameter; decide whether that assert is the caller-input validation (a defect because asserts compile out under `NDEBUG`) or a redundant sanity check backed by a runtime guard |
+| `policy@process_exit` (`abort` / `exit` / `_exit` non-entry; thread exit at any site) | **judge** — a coding-policy violation, not an exploitable security defect (issue #263): confirm at LOW when the guideline genuinely bans the call, dismiss when the context is the intended control flow (a fail-stop invariant branch the detector could not name-match); never HIGH |
 | A call to `inet_addr` (`obsolete_api_conditional`) | **judge** — its risk is conditional on the argument's provenance and the `INADDR_NONE` check: `dismiss` when the argument is not caller-controlled (an internal config field, an already-parsed protocol value, a constant) or when the result is tested against `INADDR_NONE` / `(in_addr_t)-1`; `confirm` when a caller-supplied string is converted and the sentinel is not checked |
-| `exit`/`_exit`/`ExitProcess`/`pthread_exit`/`ExitThread` inside the entry point | **false-positive** (the detector never emits it) |
+| `exit`/`_exit`/`ExitProcess` inside the entry point | **false-positive** (the detector never emits it) — thread-exit APIs are emitted at every call site and judged above |
 | `inet_addr(<constant>)` | **false-positive** (the detector never emits it) |
 | A call to a function NOT in the ban table | **false-positive** (the detector never emits it) |
 
@@ -143,8 +144,10 @@ while this type answers "is a non-`_s` API used at all". Both are reported.
   routinely omits it, so the tool must not assert that policy. A project that
   bans them adds `[banned_functions] names`, and any project can drop a built-in
   its guideline does not list via `[banned_functions] exclude`.
-- `assert` guarding a TRUE internal invariant (`assert(state == RUNNING)`) is
-  not a defect — only asserts on caller input / runtime-fallible results are.
+- Internal-invariant `assert` calls (`assert(state == RUNNING)`) are suppressed
+  by the detector; an emitted `assert_usage` row already directly checks a
+  caller parameter — judge whether that check is sufficient, not whether it is an
+  internal invariant.
 - A project that standardizes on the plain functions and provides no `_s` runtime
   may treat the `unsafe_*` categories as informational; disable the type or trim
   `[banned_functions]` at scan time.

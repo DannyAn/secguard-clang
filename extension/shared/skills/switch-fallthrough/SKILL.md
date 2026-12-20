@@ -47,22 +47,24 @@ termination analysis; this row explains the unhandled-state root cause.
 1. For each `switch_statement`, iterate its `case_statement` children in order
 2. A case whose body is non-empty and whose last statement is not
    break/continue/return/goto/noreturn-call, with no `fall through`-style
-   comment before the next case, is emitted as `fallthrough`
+   comment before the next case, is emitted as `fallthrough`. A next case whose
+   body starts with a terminator is suppressed (no shared statement)
 3. An enum switch that covers fewer than all non-sentinel enumerators and has no
    default is emitted as `missing_default` (`unhandled@enum_gap`)
 4. A switch whose default is absent or a no-op, that (a) updates a variable the
    enclosing loop's continuation reads (`unhandled@loop_progress`) or (b) dispatches
-   on a state/status/type/error/enum selector and writes a variable consumed
-   downstream (`unhandled@unhandled_state`), is emitted as `missing_default`
+   on a state/status/type/error/enum selector, or a function-parameter selector,
+   and writes a variable consumed downstream (`unhandled@unhandled_state`), is
+   emitted as `missing_default`
 5. Emit `SWITCH_FLOW`; both categories are suspected
 
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -81,9 +83,10 @@ the embedded section and the indexed lookup.
 | an EXEMPTION MARKER the detector recognises — an exact-prefix comment (`/* fall through */`, `// fallthrough`) | **false-positive** (the detector never emits it) |
 | a comment the detector does NOT recognise as an exemption (a non-prefix phrase like `/* deliberately fall through to default */`) or an attribute/macro idiom (`[[fallthrough]]`, `__attribute__((fallthrough))`, bare `fallthrough;`) | still reaches you as **suspected** — judge intent, do NOT assume it was exempted |
 
-The pipeline has already applied the comment exemption and the int-switch
-suppression, so what remains is still frequently an intentional fallthrough —
-the deciding question is whether the two cases are independent semantic actions.
+The pipeline has already applied the comment exemption and the next-case
+terminator suppression, so what remains is still frequently an intentional
+fallthrough — the deciding question is whether the two cases are independent
+semantic actions.
 
 ### Common False Positives
 - A fallthrough ladder where the cases are consecutive refinements of one action
