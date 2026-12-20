@@ -142,7 +142,8 @@ var hintTokenRegistry = []HintTokenSpec{
 	{Key: "free-on-borrow@", Display: "free-on-borrow@<api>", Description: "the release targets a BORROWED pointer ({value}) — e.g. cJSON_Delete on cJSON_GetObjectItem's result or free on strstr's; an invalid free of an object owned elsewhere, not a leak"},
 	{Key: "free@", Display: "free@N / free@N,M", Description: "the free site line(s): {value} (one for use-after-free, two for double-free; on a leak candidate they are the release sites that exist but do not cover the leak path)"},
 	{Key: "may-free", Description: "the release is conditional (a release helper frees only on some paths) — the verdict is possible, not proved"},
-	{Key: "cond@", Display: "cond@<helper>", Description: "the conditional release helper: {value} frees only when its own condition holds — the verdict is possible, not must-proven"},
+	{Key: "cond@", Display: "cond@<helper>", Description: "the first-release helper: {value} — conditional only when `may-free` is also present; its body decides whether the release runs on all or some paths"},
+	{Key: "cross-function", Description: "double-free: the two free sites are in different functions through a return-dangling alias — judge whether they are the same object; do not dismiss solely because the functions differ"},
 
 	// ---- memory-leak / resource-leak ----
 	// The verdict basis for a leak: the acquire line, the certainty tier
@@ -192,7 +193,7 @@ var hintTokenRegistry = []HintTokenSpec{
 	{Key: "sign@", Display: "sign@<a>-vs-<b>", Description: "the compared operand types: {value} — the type-width model proved a sign mismatch; apply the integer-promotion rule (rank vs int) to decide dead-guard vs dead-body"},
 
 	// ---- dangerous-function ----
-	{Key: "policy@", Display: "policy@<category>", Description: "the banned-function policy category: {value} (banned_function/obsolete_api are POLICY violations — the call itself is the finding; assert_usage still needs intent judgment)"},
+	{Key: "policy@", Display: "policy@<category>", Description: "the banned-function category: {value} (process_exit is the policy-flagged category; assert_usage still needs intent judgment; there is no banned_function category)"},
 
 	// ---- format-string ----
 	{Key: "fmt-arg@", Display: "fmt-arg@<expr>", Description: "the format argument expression: {value} — a non-literal (variable) format is the CWE-134 signal; a function PARAMETER is attacker-reachable only when callsites@ shows a non-constant argument or no in-tree call site — pair with callsites@ before confirming; a constant string literal → dismissed"},
@@ -245,7 +246,7 @@ var hintTokenRegistry = []HintTokenSpec{
 	{Key: "self-guard@", Display: "self-guard@N", Description: "implicit-contract: the field IS null-checked at line {value}, but the reported deref sits outside that guard's scope — that scope gap is the defect; verify from the Code Context, no source read"},
 	{Key: "count-field@", Display: "count-field@<name>", Description: "the count/length field gating the pointer use: {value} — the contract the function actually enforces"},
 	{Key: "sibling-guard@", Display: "sibling-guard@<fn>:<line>", Description: "implicit-contract: a SAME-FILE sibling function `fn` null-checks the same field at {value} — the same-TU comparison that makes the missing guard an omission rather than the project's convention; judge whether the missing guard can actually see NULL"},
-	{Key: "evidence-kind@", Display: "evidence-kind@self|sibling|sibling-weak", Description: "where the field's nullable treatment is proven: {value} — `sibling` = a function in the SAME FILE with the same parameter struct type null-checks it (the kept, strong tier); `self` = only this function checks it and its guard does not dominate the deref (pre-dismissed: no sibling reference); `sibling-weak` = a type-anchored guard in ANOTHER file only (pre-dismissed: unrelated-TU evidence)"},
+	{Key: "evidence-kind@", Display: "evidence-kind@self|sibling|sibling-weak", Description: "where the field's nullable treatment is proven: {value} — `sibling` = a function in the SAME FILE with the same parameter struct type null-checks it AND this function also self-guards the field (kept); a sibling-only reference is pre-dismissed (no self-guard); `self` = only this function checks it and its guard does not dominate the deref (pre-dismissed); `sibling-weak` = a type-anchored guard in ANOTHER file only (pre-dismissed)"},
 	{Key: "shape-cluster@", Display: "shape-cluster@<N>", Description: "shape-level clustering folded {value} other same-file site(s) of the same defect shape into this candidate — for implicit-contract the shape is the field, access form, evidence tier and guard structure; for buffer-overflow/out-of-bounds it is the index-source field, array capacity and access flavor. One verdict covers the whole family; the folded `function:line` sites are listed under `## Clustered Sites` in this evidence file"},
 
 	// ---- loop-termination ----

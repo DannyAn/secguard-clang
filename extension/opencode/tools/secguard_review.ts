@@ -12,7 +12,11 @@ async function withKill(proc: { text(): Promise<string>, kill(): void }, ms: num
   try {
     return await proc.text()
   } catch (e: any) {
-    throw new Error(`${label} outcome_unknown after ${ms}ms (subprocess killed; query the DB before retrying): ${e?.message || e}`)
+    const err: any = new Error(`${label} outcome_unknown after ${ms}ms (subprocess killed; query the DB before retrying): ${e?.message || e}`)
+    err.stdout = e?.stdout
+    err.stderr = e?.stderr
+    err.exitCode = e?.exitCode
+    throw err
   } finally {
     clearTimeout(timer)
   }
@@ -21,7 +25,7 @@ async function withKill(proc: { text(): Promise<string>, kill(): void }, ms: num
 
 export default tool({
   description:
-    "Write re-review verdicts for the machine auto-confirmed findings (Step 5.5 of command-instructions.md): reviews=[...] maps to `report --review-json` in ONE idempotent batch. review_status 'dismissed' suppresses a machine false positive from result.sarif; 'confirmed' agrees; 'needs_more_evidence' keeps the first-pass machine verdict and exports a SARIF marker when the decisive fact is neither in the row nor readable within the step's source budget (it is NOT a dismissal and NOT a fresh confirmation — use it only after spending the row + source budget). There is NO completeness gate and NO per-candidate loop — Step 5.5 is bounded and optional. With no reviews, the tool lists the unreviewed machine findings (status='auto-confirmed' with review_status NULL, i.e. exactly the rows Step 5.5 must judge) via `report --list-auto-confirmed`.",
+    "Write legacy re-review verdicts for the machine auto-confirmed findings (the pre-validation pass; `--output-mode legacy` audits still warn about unreviewed rows — current scans use the separate Step 5.5 independent validation via secguard_validate): reviews=[...] maps to `report --review-json` in ONE idempotent batch. review_status 'dismissed' suppresses a machine false positive from result.sarif; 'confirmed' agrees; 'needs_more_evidence' keeps the first-pass machine verdict and exports a SARIF marker when the decisive fact is neither in the row nor readable within the step's source budget (it is NOT a dismissal and NOT a fresh confirmation — use it only after spending the row + source budget). There is NO completeness gate and NO per-candidate loop — this re-review is bounded and optional. With no reviews, the tool lists the unreviewed machine findings (status='auto-confirmed' with review_status NULL) via `report --list-auto-confirmed`.",
   args: {
     scan_id: tool.schema
       .string()
@@ -39,10 +43,14 @@ export default tool({
       .boolean()
       .optional()
       .describe("List the unreviewed machine findings (status='auto-confirmed', review_status NULL) instead of writing verdicts."),
+    db_path: tool.schema
+      .string()
+      .optional()
+      .describe("Absolute path to sgre.db. Omit for <workdir>/.codeagent/secguard-clang/.sgre/sgre.db. Pass the scan's DB when your working directory is not the project root."),
     reviews: tool.schema
       .array(
         tool.schema.object({
-          id: tool.schema.number().describe("Finding id from the Step 5.5 listing (secguard_db raw SQL: SELECT id ... WHERE status='auto-confirmed')"),
+          id: tool.schema.number().describe("Finding id from the list-auto-confirmed listing (this tool with list_auto_confirmed, or `report --list-auto-confirmed`)"),
           review_status: tool.schema
             .string()
             .describe("confirmed (agree) | dismissed (machine false positive) | needs_more_evidence (inconclusive — keeps the machine verdict and marks the row; not a dismissal, not a fresh confirmation)"),
@@ -60,10 +68,10 @@ export default tool({
     const secguardBin = findSecguard(context)
     const sgreDir = path.join(workDir, ".codeagent", "secguard-clang", ".sgre")
     if (!fs.existsSync(sgreDir)) fs.mkdirSync(sgreDir, { recursive: true })
-    const dbPath = (args as any).db_path || path.join(sgreDir, "sgre.db")
+    const dbPath = args.db_path || path.join(sgreDir, "sgre.db")
 
     // Write path: reviews -> --review-json (one batch subprocess).
-    if (args.reviews && args.reviews.length > 0) {
+    if (!args.list_auto_confirmed && args.reviews && args.reviews.length > 0) {
       const tmpDir = path.join(sgreDir, ".tmp")
       if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true })
       const tmpFile = path.join(tmpDir, `review-${randomUUID()}.json`)
@@ -93,6 +101,15 @@ export default tool({
           return JSON.stringify({ status: "error", error: "unparseable --review-json response", raw: out })
         }
       } catch (e: any) {
+        const stdout = e?.stdout?.toString()?.trim() || ""
+        if (stdout) {
+          try {
+            const parsed = JSON.parse(stdout)
+            if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
+              return JSON.stringify(parsed, null, 2)
+            }
+          } catch { /* fall through to the error envelope */ }
+        }
         const msg = e?.stderr?.toString()?.trim() || e?.message || String(e)
         return JSON.stringify({ status: "error", error: `review write failed: ${msg}` })
       } finally {

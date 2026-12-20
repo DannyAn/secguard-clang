@@ -7,7 +7,8 @@ Scan the codebase for security vulnerabilities using the SecGuard analysis pipel
 - **OpenCode** — you have MCP tools with underscore names: `secguard_scan`,
   `secguard_plan`, `secguard_report`, `secguard_review`, `secguard_types`,
   `secguard_status`, `secguard_index`, `secguard_schema`, `secguard_db`,
-  `secguard_metrics`. Use those TOOLS, never shell commands.
+  `secguard_metrics`, `secguard_def`, `secguard_validate`, `secguard_finalize`,
+  `secguard_verify`. Use those TOOLS, never shell commands.
 - **Claude Code (and any shell-only host)** — there are NO `secguard_*` tools.
   Run the `secguard` binary via Bash with a space: `secguard scan`, `secguard
   plan`, `secguard report`, `secguard types`, `secguard status`, `secguard
@@ -480,7 +481,7 @@ the type/range is confirmed, still call `--write-json` with the array of
      (matches the evidence) or dismiss (guarded/different) from the table itself.
      Do NOT read source or the candidate file. Batch all confirmed verdicts into
      one write call.
-   - **suspected/possible** → classify from the `_index.md` `Source` + `Hint` columns first (Hint: `src@N`/`certain-null`/`maybe-null` (non-null-deref types)/`null@cfg-proof`/`null@malloc-fail`/`null@caller-arg`/`null@callback-entry`/`null@opaque-origin`/`null@global-null`/`null@assumed-return`/`null@external-unknown`/`array-buffer@<count-field>` (null-deref origin tier; `null@callback-entry` = function registered via function-pointer (ADDR_TAKEN) with zero direct call sites — parameter nullability bound to the registration-site context; a boundary scan (or a complete-program scan with the default `[scan].precision_tier="balanced"`) pre-dismisses it unless a `caller-null@` witness exists; `array-buffer@` = a count-gated array buffer — `count == 0 ⇒ buffer NULL/empty`, confirm when the chain dereferences it without checking the count field)/`chain-root@<fn>`+`sibling-callers@<fn1,fn2>` (the candidate's caller chain + the OTHER chains that also call the same function — a guard on a sibling chain does NOT protect this candidate)/`tainted`/`taint@none`/`weak-guard`/`divisor@<shape>`/`certain-uninit`/`maybe-uninit`/`api@`/`cat@`/`struct@<name>`/`alloc-size@<N>`/`layout-field@<name>:<off>+<size>` (layout_oob_read/write; default-ABI layout — verify packing/ABI before confirming)/`lhs@`/`rhs@`/`rhs-influenced`/`sink@`/`guard@none`/`macro-context`/`macro@<name>`/`threads@<fn>`/`instances@N`/`write@N`/`mutex@<name>`/`lock@<lo>-<hi>`/`check@<fn>→use@<fn>`/`arg@<expr>`/`may-free`/`reason@<text>`/`key-size@N` (crypto-misuse)/`buf@<name>`/`cap@N`/`idx@<expr>`/`src-cap@N` (buffer-overflow/out-of-bounds)/`alloc@N`/`acquire@N`/`leak@definite`/`leak@conditional`/`transfer-unknown@<api>:<line>`/`escape@none|store|return`/`free@N,M` (leaks)/`range@<interval>`/`callers@<census>` (divide-by-zero)/`callsites@<census>` (format-string/path-traversal; `N:all-literal` = every in-tree caller passes a compile-time constant. **path-traversal 精度边界（与 SKILL.md 一致，orchestrator 给子代理的 prompt 必须包含）**：path 是函数参数且**既没有可证污点源（`taint_source` fragment）也没有非常量树内调用方（`callsites@`）时 → dismissed（unproven parameter——到达 path 参数并不能证明内容可含 `../`）；只有污点源可证或有非常量调用方才 confirmed**/`origin@<kind>`/`decl@N`/`field@<path>`/`init@none`/`init@error-path`/`init-writer@<callee>:<line>`/`init@branch`/`init@N`+`may-skip` (uninit; `init@none` = machine-proved never-written stack scalar, `init@error-path` = an in-tree callee's early return skips the write and the caller discards the return — judge that path, `may-skip` = the only writes are loop-body-only — judge the loop condition)/`expected@<type>`/`actual@<type>`/`cast@<type>` (argument-type/data-representation)/`fmt-arg@<expr>` (format-string)/`path-arg@<expr>` (path-traversal)/`value-shape@<masked>` (hardcoded-secret)/`async-unsafe@<fn>` (signal-handler)/`subject@<name>`/`count-field@<field>`/`evidence-kind@<kind>`/`sibling-guard@<fn>:<line>` (implicit-contract/sizeof-misuse; only `evidence-kind@sibling` — a same-file sibling — is kept, `self`/`sibling-weak` are pre-dismissed)/`cond@<callee>` (double-free)); for divide-by-zero a `divisor@bare` row is settled from `Source` alone (no evidence open). When the hint is insufficient, open that candidate's `Evidence` file (filename in the `Evidence` column, verbatim; its `## Code Context` already embeds the source, a `contract@unknown` unchecked-return candidate embeds its callee body under `## Callee Definition`, and a null-deref `callee@` candidate embeds the dereferenced callee's body there too) and, if STILL insufficient, a raw source read within the ≤5-read budget — then classify. Only after spending that budget may you write `dismissed` (with a cited reason); never write `dismissed` without reading when the hint was insufficient. A `macro-context` or `macro@<name>` hint means a macro is in play — read the embedded `## Macro Definition` (or `secguard_def` when it is not embedded) and verify the macro before `confirmed`; never grep the repo for it.
+   - **suspected/possible** → classify from the `_index.md` `Source` + `Hint` columns first (Hint: `src@N`/`certain-null`/`maybe-null` (non-null-deref types)/`null@cfg-proof`/`null@malloc-fail`/`null@caller-arg`/`null@callback-entry`/`null@opaque-origin`/`null@global-null`/`null@assumed-return`/`null@external-unknown`/`array-buffer@<count-field>` (null-deref origin tier; `null@callback-entry` = function registered via function-pointer (ADDR_TAKEN) with zero direct call sites — parameter nullability bound to the registration-site context; a boundary scan (or a complete-program scan with the default `[scan].precision_tier="balanced"`) pre-dismisses it unless a `caller-null@` witness exists; `array-buffer@` = a count-gated array buffer — `count == 0 ⇒ buffer NULL/empty`, confirm when the chain dereferences it without checking the count field)/`chain-root@<fn>`+`sibling-callers@<fn1,fn2>` (the candidate's caller chain + the OTHER chains that also call the same function — a guard on a sibling chain does NOT protect this candidate)/`tainted`/`taint@none`/`weak-guard`/`divisor@<shape>`/`certain-uninit`/`maybe-uninit`/`api@`/`cat@`/`struct@<name>`/`alloc-size@<N>`/`layout-field@<name>:<off>+<size>` (layout_oob_read/write; default-ABI layout — verify packing/ABI before confirming)/`lhs@`/`rhs@`/`rhs-influenced`/`sink@`/`guard@none`/`macro-context`/`macro@<name>`/`threads@<fn>`/`instances@N`/`write@N`/`mutex@<name>`/`lock@<lo>-<hi>`/`check@<fn>→use@<fn>`/`arg@<expr>`/`may-free`/`reason@<text>`/`key-size@N` (crypto-misuse)/`buf@<name>`/`cap@N`/`idx@<expr>`/`src-cap@N` (buffer-overflow/out-of-bounds)/`alloc@N`/`acquire@N`/`leak@definite`/`leak@conditional`/`transfer-unknown@<api>:<line>`/`escape@none|store|return`/`free@N,M` (leaks)/`range@<interval>`/`callers@<census>` (divide-by-zero)/`callsites@<census>` (format-string/path-traversal; `N:all-literal` = every in-tree caller passes a compile-time constant. **path-traversal 精度边界（与 SKILL.md 一致，orchestrator 给子代理的 prompt 必须包含）**：path 是函数参数且**既没有可证污点源（`taint_source` fragment）也没有非常量树内调用方（`callsites@`）时 → dismissed（unproven parameter——到达 path 参数并不能证明内容可含 `../`）；只有污点源可证或有非常量调用方才 confirmed**/`origin@<kind>`/`decl@N`/`field@<path>`/`init@none`/`init@error-path`/`init-writer@<callee>:<line>`/`init@branch`/`init@N`+`may-skip` (uninit; `init@none` = machine-proved never-written stack scalar, `init@error-path` = an in-tree callee's early return skips the write and the caller discards the return — judge that path, `may-skip` = the only writes are loop-body-only — judge the loop condition)/`expected@<type>`/`actual@<type>`/`cast@<type>` (argument-type/data-representation)/`fmt-arg@<expr>` (format-string)/`path-arg@<expr>` (path-traversal)/`value-shape@<masked>` (hardcoded-secret)/`async-unsafe@<fn>` (signal-handler)/`subject@<name>`/`count-field@<field>`/`evidence-kind@<kind>`/`sibling-guard@<fn>:<line>` (implicit-contract/sizeof-misuse; only `evidence-kind@sibling` combined with this function's own guard is kept — sibling-only, `self`, and `sibling-weak` are pre-dismissed)/`cond@<callee>` (double-free)); for divide-by-zero a `divisor@bare` row is settled from `Source` alone (no evidence open). When the hint is insufficient, open that candidate's `Evidence` file (filename in the `Evidence` column, verbatim; its `## Code Context` already embeds the source, a `contract@unknown` unchecked-return candidate embeds its callee body under `## Callee Definition`, and a null-deref `callee@` candidate embeds the dereferenced callee's body there too) and, if STILL insufficient, a raw source read within the ≤5-read budget — then classify. Only after spending that budget may you write `dismissed` (with a cited reason); never write `dismissed` without reading when the hint was insufficient. A `macro-context` or `macro@<name>` hint means a macro is in play — read the embedded `## Macro Definition` (or `secguard_def` when it is not embedded) and verify the macro before `confirmed`; never grep the repo for it.
     Write **confirmed + dismissed** verdicts in ONE batch: write `<tmpdir>/<type>.json`
     containing every classified candidate (confirmed rows AND `status:"dismissed"`
     rows with `reasoning`) with the Write tool, then
@@ -962,7 +963,7 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
    `audit-report.md`; do NOT pass `--ai-duration-ms` unless the host cannot write
    settlement files (it is an override, not a required input). Verify
    `<output_dir>/result.sarif` is non-empty and `findings/` has files; if not, a
-   write did not land — find the `per_finding_warning` and fix it.
+   write did not land — find the `per_finding_warnings` and fix it.
 
    **Step 5.5 — 独立告警验证（Independent Finding Validation，AI 研判兜底）:** run
    ONCE per scan, AFTER the baseline audit above. Scope = EVERY confirmed finding —
@@ -1025,13 +1026,41 @@ claim 行只是 `settlement_stats` 里的 `status='dispatched'` 占位，**不�
       highest-severity / highest-risk first and record the remainder as "validation
       deferred" in the report's limitations — never silently export them as
       validated, and never skip a high-risk finding to save time.
-   g. **Failure downgrade:** a 5.5 sub-step failure (SQL error, `--validate-json`
-      reject, model unavailable, audit failure) does NOT fabricate verdicts. Either
-      re-run the failed sub-step or fall back to `--output-mode legacy` WITH an
-      explicit observations-table row
-      `| 5.5 | 独立告警验证未完成：<failed sub-step/reason>；result.sarif 含未验证 confirmed |`
-      — never silently claim a zero-false-positive result from an unvalidated scan.
-      Omit the row when 5.5 completes.
+    g. **Failure downgrade:** a 5.5 sub-step failure (SQL error, `--validate-json`
+       reject, model unavailable, audit failure) does NOT fabricate verdicts. Either
+       re-run the failed sub-step or fall back to `--output-mode legacy` WITH an
+       explicit observations-table row
+       `| 5.5 | 独立告警验证未完成：<failed sub-step/reason>；result.sarif 含未验证 confirmed |`
+       — never silently claim a zero-false-positive result from an unvalidated scan.
+       Omit the row when 5.5 completes.
+    h. **Machine claim verification (Shadow Mode, optional but recommended):**
+       for findings whose verdict rests on a machine-checkable property — a null
+       guard protecting the sink, a NULL source reaching (or not reaching) the
+       dereference, a constant index vs a declared capacity — submit a structured
+       Claim to the Independent Verification Kernel and let the deterministic
+       verifier re-derive the facts: `secguard_verify` (OpenCode) or
+       `secguard verify --claim <file> --db <abs db>` (Bash hosts; write the claim
+       JSON with the Write tool first, never a heredoc). Claim shape:
+       `[{"claim_id":"<unique>","finding_id":<id>,"vuln_type":"<type>",
+       "stance":"defect_present|defect_absent","target":{"file":"<abs path>",
+       "function":"<fn>","line":<n>,"variable":"<v>","statement":"<the sink line>"},
+       "counterevidence":[{"kind":"guard","file":"<abs path>","line":<n>,"variable":"<v>"}]}]`.
+       Rules: (1) `stance` encodes YOUR position — `defect_present` when you
+       confirmed the finding, `defect_absent` when you rejected it on a guard;
+       (2) read results by `finding_direction` (`supports_finding` /
+       `against_finding` / `inconclusive`), NEVER by state alone — REFUTED means
+       the claim's stance was overturned, which flips meaning with the stance;
+       (3) every cited file:line must be one you actually read — the verifier
+       rejects fabricated guards and hallucinated statements; (4) results are
+       persisted idempotently to `verification_results` and NEVER change
+       `validation_status` or the strict export gate — a `against_finding`
+       machine verdict on a finding you exported is a contradiction you must
+       resolve and note in the observations table, not a silent override.
+       Bounded: this supplements (does not replace) the source-grounded
+       reasoning above; a claim with no machine-checkable property gains
+       nothing. `secguard verify --scan-id <id> --db <abs db>` also runs a
+       fact-level drift pass over all confirmed findings when you only need
+       staleness checking.
 
    **`summary` — 全轮汇总的唯一权威（控制台/最终报告不要自己相加 `audits`）:** the
    audit response carries `summary`, the scan-wide aggregate that the per-type
@@ -1072,7 +1101,7 @@ Selected types: <parsed type filter>
       dismissed); a candidate you cannot settle from the embedded evidence is read
       first (≤5 source-read turns), then dismissed with a cited reason — never
       dismissed unread. Confirmed findings carry `reasoning` + `exception_check` +
-      `fix_strategy`. Handle `per_finding_warning` before moving on.
+      `fix_strategy`. Handle `per_finding_warnings` before moving on.
 3. **Finalize and verify**: after the loop, read `<output_dir>/result.sarif`
    (non-empty) and list `<output_dir>/findings/` to confirm your verdicts
    landed; if not, fix the failing write before reporting.

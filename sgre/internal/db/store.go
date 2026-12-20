@@ -288,6 +288,14 @@ type SettlementStatStore interface {
 	ListSettlementStatsByType(ctx context.Context, vulnType string, limit int) ([]*SettlementStat, error)
 }
 
+// VerificationStore is the Independent Verification Kernel's Shadow Mode
+// persistence: verification verdicts live in their own table, keyed by
+// claim_id, and never mutate findings.validation_status or the export gate.
+type VerificationStore interface {
+	UpsertVerificationResult(ctx context.Context, r *VerificationResult) (int64, error)
+	ListVerificationResults(ctx context.Context, scanID string) ([]VerificationResult, error)
+}
+
 type Store interface {
 	FileStore
 	FunctionStore
@@ -309,6 +317,7 @@ type Store interface {
 	InlineSuppressionStore
 	FuncPtrWriteStore
 	CandidateVerdictStore
+	VerificationStore
 	MetaStore
 	Close() error
 	WithTx(ctx context.Context, fn func(Store) error) error

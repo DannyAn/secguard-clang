@@ -53,9 +53,9 @@ for (input_pointer = input; *input_pointer; input_pointer++)  // 982
    仍需 AI 研判（本项目无 LLM 可调用），未纳入本次对照。
 2. **TP/FP 精度/召回未做全量人工标注**。上述 cJSON 误报是验证器抓到的具体证据；redis 35 条的
    fact 级验证通过 ≠ 语义级 TP/FP 确认，逐条语义确认需人工标注样本（issue §11.3 的完整要求）。
-3. `null_reachability` 是**源码顺序的重赋值 kill 启发式**（覆盖直线 kill 与 for-init），不是完整
-   copy/kill 数据流（跨分支/别名 kill 属后续 P1 剩余）。
-4. 未引入 SMT 求解器（P2）；未接入 CBMC/Frama-C（P3）。
+3. `null_reachability` 已升级为 **CFG 路径敏感 kill**（复用 `ReachesAvoiding`；issue #367 修复）：
+   条件分支内的重赋值不再被当作必然 kill。完整 copy/kill 数据流（跨别名 kill）仍属后续 P1 剩余。
+4. SMT 求解器（P2）与 CBMC/Frama-C（P3）**已判定不做**（见 Phase 5 表）。
 
 ---
 
@@ -65,11 +65,12 @@ for (input_pointer = input; *input_pointer; input_pointer++)  // 982
 |---|---|---|
 | P0 | Claim Schema + 独立 Fact/Constraint Verifier + Shadow Mode | ✅ 已交付（#360/#364） |
 | P1（首项） | guard 支配性约束 | ✅ 已交付（#363） |
-| P1（数据流） | null-source 可达性约束 | ✅ 已交付（#365） |
+| P1（数据流） | null-source 可达性约束 | ✅ 已交付（#365；#367 升级为 CFG 路径敏感） |
 | P1（剩余） | 完整 copy/kill 数据流、buffer-overflow 符号区间（复用 `runDataflow`/`runRangeDataflow`，把 per-scan 瞬态证明落成可查询事实层） | ⬜ 待做 |
-| P2 | SMT 求解器（Z3/CVC5） | ❌ 判定不做（见下） |
-| P3 | CBMC / Frama-C / ACSL / WP 集成 | ❌ 判定不做（见下） |
+| P2 | ~~SMT 求解器（Z3/CVC5）~~ | ❌ **已判定不做**（2026-12，issue #356 评论最终结论） |
+| P3 | ~~CBMC / Frama-C / ACSL / WP 集成~~ | ❌ **已判定不做**（同上） |
 | Phase 4 完整 | 带人工标注的 TP/FP precision/recall 对照（含 suspected/possible 全量） | ⬜ 待做（需标注样本） |
+| AI 闭环 | claim 提交入口（MCP 工具 + 指令）、stance 方向语义、验证结果持久化 | ✅ 已交付（#367） |
 
 ### P2 / P3 判定结论（最终决策：不做）
 

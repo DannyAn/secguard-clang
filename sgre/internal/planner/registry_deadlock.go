@@ -16,7 +16,7 @@ func init() {
 				{Type: "deadlock", Role: "sink", Detail: fmt.Sprintf("lock-order inversion (potential deadlock) in %s at line %d", c.FunctionName, c.Line)},
 			}
 			if c.MutexA != "" && c.MutexB != "" {
-				frags = append(frags, EvidenceFragment{Type: "lock_pair", Role: "condition", Detail: fmt.Sprintf("this function locks %s then %s", c.MutexA, c.MutexB)})
+				frags = append(frags, EvidenceFragment{Type: "lock_pair", Role: "condition", Detail: fmt.Sprintf("the lock-order cycle includes locks %s and %s (LOCK_ORDER graph edge)", c.MutexA, c.MutexB)})
 			}
 			if c.ReverseFunc != "" {
 				frags = append(frags, EvidenceFragment{Type: "reverse_order", Role: "source", Detail: fmt.Sprintf("function %s acquires the same locks in the opposite order", c.ReverseFunc)})

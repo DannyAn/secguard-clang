@@ -12,7 +12,11 @@ async function withKill(proc: { text(): Promise<string>, kill(): void }, ms: num
   try {
     return await proc.text()
   } catch (e: any) {
-    throw new Error(`${label} outcome_unknown after ${ms}ms (subprocess killed; query the DB before retrying): ${e?.message || e}`)
+    const err: any = new Error(`${label} outcome_unknown after ${ms}ms (subprocess killed; query the DB before retrying): ${e?.message || e}`)
+    err.stdout = e?.stdout
+    err.stderr = e?.stderr
+    err.exitCode = e?.exitCode
+    throw err
   } finally {
     clearTimeout(timer)
   }
@@ -60,10 +64,10 @@ export default tool({
     const secguardBin = findSecguard(context)
     const sgreDir = path.join(workDir, ".codeagent", "secguard-clang", ".sgre")
     if (!fs.existsSync(sgreDir)) fs.mkdirSync(sgreDir, { recursive: true })
-    const dbPath = (args as any).db_path || path.join(sgreDir, "sgre.db")
+    const dbPath = args.db_path || path.join(sgreDir, "sgre.db")
 
     // Write path: validations -> --validate-json (one batch subprocess).
-    if (args.validations && args.validations.length > 0) {
+    if (!args.list_validation && args.validations && args.validations.length > 0) {
       const tmpDir = path.join(sgreDir, ".tmp")
       if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true })
       const tmpFile = path.join(tmpDir, `validate-${randomUUID()}.json`)
@@ -93,6 +97,15 @@ export default tool({
           return JSON.stringify({ status: "error", error: "unparseable --validate-json response", raw: out })
         }
       } catch (e: any) {
+        const stdout = e?.stdout?.toString()?.trim() || ""
+        if (stdout) {
+          try {
+            const parsed = JSON.parse(stdout)
+            if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
+              return JSON.stringify(parsed, null, 2)
+            }
+          } catch { /* fall through to the error envelope */ }
+        }
         const msg = e?.stderr?.toString()?.trim() || e?.message || String(e)
         return JSON.stringify({ status: "error", error: `validation write failed: ${msg}` })
       } finally {

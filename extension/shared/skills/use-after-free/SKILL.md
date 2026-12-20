@@ -19,27 +19,30 @@ A use-after-free candidate has:
 - **use_site**: the use line
 - **call_path**: The function is reachable from an entry point
 
+The detector is function-local: a free in one function and a use in another
+(interprocedural) is not emitted.
+
 ### Hint Tokens (Verdict Basis)
 
 | Token | Meaning | Your action |
 |-------|---------|-------------|
-| `free@N` | the free-site line | the use must be after this line AND on a path that actually reaches the free |
+| `free@N` | the free-site line | the use must be reachable after the free on the statement CFG — inside a loop the use may appear before the free in source order |
 | `may-free` | the release is CONDITIONAL | the candidate is possible, not must-proved — confirm only when the freed state can reach the use on a real path |
 | `cond@<helper>` | the conditional release helper | its body (embedded under `## Callee Definition`) decides whether the free runs on this path |
 
 ### Detection Logic
 1. Find all frees in a function — `free(ptr)` (whole variable), `free(p->field)` (field free: dangles only that field), `free(arr[0])` / `free(arr[i])` (subscript free: a constant index keeps slots distinct, a variable index is merged to `arr[]`), and a freeing function-like macro (`#define my_free(p) free(p)`). Record variable (+field) and line.
 2. Find all subsequent uses of `ptr` (pointer dereference `*ptr`, field access `ptr->field`, or passing to function).
-3. If use line > free line and the fields match, emit USE_AFTER_FREE.
+3. If the free reaches the use on the statement CFG (including loop-carried paths and same-line column order) and the fields match, emit USE_AFTER_FREE.
 4. A macro that ALSO nulls its argument (`#define SAFE_FREE(p) do { free(p); p = NULL; } while(0)`) is NOT a UAF source — after it the pointer is NULL, so a later use is a null-deref (see null-deref), not a use-after-free.
 
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -51,7 +54,6 @@ the embedded section and the indexed lookup.
 | free + use after free in same function, no re-alloc and no `p = NULL` between | **confirmed** |
 | free + use, but the variable is reassigned OR nulled (`free(p); p = NULL;`) between free and use | **false-positive** for UAF — a reassignment means a fresh object; a null-out means the later use is a NULL deref (route to null-deref, do not confirm here) |
 | free in one branch, use in another mutually exclusive branch | **false-positive** |
-| free + use in different functions (interprocedural, e.g. an ownership-transfer API released an object a caller still uses) | **confirmed** when the embedded `## Callee Definition` / ownership-transfer API proves the same object is freed then used; **dismissed** only when the cross-function link is genuinely unprovable |
 
 ### Ownership-transfer APIs
 
@@ -100,4 +102,3 @@ free(p); p = NULL; *p = 1;
 |-------|----------|
 | free + dereference (same function, no re-alloc) | CRITICAL |
 | free + pass to function (same function) | HIGH |
-| free + use in a different function (interprocedural) | HIGH (dismissed) |

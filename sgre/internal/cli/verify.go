@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,7 +23,10 @@ import (
 //     drift/staleness pass over the scan's own findings that never touches
 //     findings.validation_status or the export gate.
 //
-// The AI is not involved in any mode.
+// Results are PERSISTED by default (issue #356 §10.6: Claim and Verification
+// Result are stored independently) into verification_results, keyed by
+// claim_id as an idempotent UPSERT; `--no-write` keeps the stdout-only
+// behaviour. The AI is not involved in any mode.
 func runVerifyCmd(ctx context.Context, args []string) int {
 	dbPath, dbExplicit, remaining := parseDBFlag(args)
 	scanID := parseStringFlag(remaining, "scan-id")
@@ -30,13 +34,20 @@ func runVerifyCmd(ctx context.Context, args []string) int {
 	if claimPath == "" {
 		claimPath = parseStringFlag(remaining, "claim-file")
 	}
+	noWrite := hasFlag(remaining, "no-write")
 
 	dbPath, found := resolveExistingDBPath(dbExplicit, dbPath)
 	if !found {
 		WriteErrorJSON("no sgre.db found; run 'secguard scan <path>' first")
 		return 1
 	}
-	d, err := db.OpenReadOnly(ctx, dbPath)
+	var d *sql.DB
+	var err error
+	if noWrite {
+		d, err = db.OpenReadOnly(ctx, dbPath)
+	} else {
+		d, err = db.Open(ctx, dbPath)
+	}
 	if err != nil {
 		WriteErrorJSON(fmt.Sprintf("failed to open database: %v", err))
 		return 1
@@ -79,6 +90,17 @@ func runVerifyCmd(ctx context.Context, args []string) int {
 		results = append(results, res)
 	}
 
+	persistedCount := 0
+	if !noWrite {
+		for i := range results {
+			if err := persistResult(ctx, store, scanID, claims[i], results[i]); err != nil {
+				WriteErrorJSON(fmt.Sprintf("failed to persist verification result for claim %q: %v", claims[i].ClaimID, err))
+				return 1
+			}
+			persistedCount++
+		}
+	}
+
 	out := map[string]interface{}{
 		"results": results,
 		"count":   len(results),
@@ -93,8 +115,38 @@ func runVerifyCmd(ctx context.Context, args []string) int {
 	if scanID != "" {
 		out["scan_id"] = scanID
 	}
+	if !noWrite {
+		out["persisted"] = persistedCount
+	}
 	_ = WriteJSON(out)
 	return 0
+}
+
+// persistResult writes one verification verdict into verification_results
+// (idempotent on claim_id). A persistence failure is reported loudly — a
+// swallowed write error would silently lose the audit trail.
+func persistResult(ctx context.Context, store db.Store, scanID string, c verify.Claim, res verify.Result) error {
+	checksJSON, err := json.Marshal(res.Checks)
+	if err != nil {
+		return fmt.Errorf("marshal checks: %w", err)
+	}
+	stance := res.Stance
+	if stance == "" {
+		stance = verify.StanceDefectPresent
+	}
+	_, err = store.UpsertVerificationResult(ctx, &db.VerificationResult{
+		ClaimID:          c.ClaimID,
+		FindingID:        c.FindingID,
+		ScanID:           scanID,
+		VulnType:         c.VulnType,
+		Stance:           stance,
+		State:            string(res.State),
+		Strength:         string(res.Strength),
+		FindingDirection: string(res.FindingDirection),
+		Stale:            res.Stale,
+		ChecksJSON:       string(checksJSON),
+	})
+	return err
 }
 
 // claimsFromFindings builds one Claim per confirmed finding of a scan, carrying

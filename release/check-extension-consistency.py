@@ -13,7 +13,7 @@ Two drift classes are checked:
    The OpenCode plugin (opencode/index.ts) must NOT hardcode `steps` — it reads
    them from the frontmatter.
 
-2. Tool registration — the 8 `secguard_*` tools must agree across:
+2. Tool registration — the `secguard_*` tools must agree across:
      - opencode/index.ts `SECGUARD_TOOLS` array
      - opencode/tools/*.ts filenames
      - opencode-nga/opencode.json `permission` keys (OpenCode-NGA relies on the
@@ -163,7 +163,7 @@ def check_agent_permissions():
     secguard_tools = _secguard_tool_names()
 
     # The fork loads plugins/secguard-context.ts (referenced by opencode.json
-    # `plugin: ["secguard-context"]`); its v1 `Hooks.tool` is where the 8
+    # `plugin: ["secguard-context"]`); its v1 `Hooks.tool` is where the
     # secguard_* tools MUST be registered. The fork does NOT auto-discover
     # tools/*.ts and does NOT load the v2 {id,server} index.ts default export
     # (that's upstream OpenCode only). Keep index.ts registered too as the

@@ -28,8 +28,8 @@ A loop-bound candidate has:
 | `loop-kind@<for\|while\|do>` | the loop construct | context for the bound |
 | `loop-var@<name>` | the loop induction variable | the LHS of the ascending condition `var < bound` |
 | `loop-bound@<expr>` | the loop's upper-bound expression | the value controlling the iteration count |
-| `bound-src@<param\|taint>` | where the bound originates | `param` = caller-supplied; `taint` = external input (recv/read/getenv/…) |
-| `guard@none-upper` | no upper-bound check/clamp dominates the loop | the pipeline already skipped guarded/clamped loops |
+| `bound-src@<param\|taint>` | where the bound originates (only on `unchecked_input_bound` rows; `bound_mul` rows carry only `loop-bound@a*b`) | `param` = caller-supplied; `taint` = external input (recv/read/getenv/…) |
+| `guard@none-upper` | no upper-bound check/clamp dominates the loop (only on `unchecked_input_bound` rows; `bound_mul` has no guard fact) | the pipeline already skipped named bounds with a modelled guard/clamp; a `bound_mul` product still needs your range judgment |
 
 Both shapes are `suspected` — never auto-confirmed. A large or
 externally-controlled loop is not a defect by itself; the decisive question is
@@ -42,18 +42,19 @@ iteration (CPU/memory exhaustion), and whether the loop body amplifies the cost.
 2. Resolve a named bound through one assignment (`count = n * m`) and classify
    its origin: constant (skip), parameter (`param`), external-input local
    (`taint`), or a `var * var` product (`bound_mul`)
-3. Skip when an upper-bound guard (`if (bound > MAX) return;`) or a clamp
-   (`bound = min(bound, cap)`) dominates the loop
+3. Skip a named bound when an upper-bound guard (`if (bound > MAX) return;`) or a
+   clamp (`bound = min(bound, cap)`) dominates the loop; a `bound_mul` product is
+   not guard-checked
 4. Emit `LOOP_BOUND` for `unchecked_input_bound` (CWE-606) and `bound_mul`
    (CWE-834); constant and local bounds are never emitted
 
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -68,12 +69,12 @@ the embedded section and the indexed lookup.
 | the source is trusted (a local file descriptor whose length is bounded by the file, a validated config, a protocol-count already range-checked at the caller) | **dismissed** |
 | the loop body is a cheap pointer walk / no allocation / bounded work, and the bound is bounded by a documented business limit | **dismissed** |
 | an upper-bound guard or clamp that the pipeline did not model (a disjunctive guard, a helper predicate, a bounds check inside the loop body that exits early) | **dismissed** — but do NOT invent one; the `guard@none-upper` fact is a CFG/structural proof of ABSENCE |
-| a `while (1)` / `for (;;)` resident loop, a linked-list traversal (`while (p)`), a constant-bounded loop, or a loop with an upper-bound guard/clamp the detector already models | **false-positive** (the detector never emits it) |
+| a `while (1)` / `for (;;)` resident loop, a linked-list traversal (`while (p)`), a constant-bounded loop, or a named bound with an upper-bound guard/clamp the detector already models | **false-positive** (the detector never emits it) |
 
-The `guard@none-upper` fact is a proof of absence of a MODELLED upper-bound
-guard, not of every possible guard — a guard the model cannot see (a helper
-predicate, a caller-side range check) is still possible and is exactly what the
-Code Context shows.
+When present, `guard@none-upper` is a proof of absence of a MODELLED upper-bound
+guard on a named bound, not of every possible guard — a guard the model cannot
+see (a helper predicate, a caller-side range check) is still possible and is
+exactly what the Code Context shows. `bound_mul` rows do not carry this fact.
 
 ### Common False Positives
 - A `while (1)` / `for (;;)` resident loop (no ascending condition — the

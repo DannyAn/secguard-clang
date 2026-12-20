@@ -20,8 +20,12 @@ metadata:
 
 #### TOCTOU: Shared State (CWE-362)
 - **RACE_CONDITION event** with category `toctou_shared_state`
-- Pattern: `mutex_lock` → `check` → `mutex_unlock` → `mutate`
-- Check and mutation not atomic; another thread can change state between unlock and mutate
+- Heuristic: a lock precedes a write to a variable named like shared state
+  (`g_*` / `*global*` / `*shared*`), and no lock is definitely held on every path
+  reaching that write — the detector does not prove a check/read inside the
+  critical section or a read-after-write dependency
+- The write sits outside the lock scope; judge whether the variable is truly
+  shared and whether the lock should have covered it
 
 #### Classic Data Race (CWE-362)
 - **RACE_CONDITION event** with category `shared_data_race`
@@ -58,10 +62,10 @@ Evidence file fragments (per category):
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -72,7 +76,7 @@ the embedded section and the indexed lookup.
 |-----------|---------------|
 | `access()` + `fopen()` on same path, no atomicity | **confirmed** |
 | `access()` + `open()` with `O_NOFOLLOW` | **false-positive** |
-| Mutate a shared/global variable after releasing a lock | **confirmed** only when the same variable was READ inside the lock and the post-unlock write re-acts on that read (a real check-then-act); **dismissed** when the post-unlock write is unrelated to the locked read |
+| A lock precedes but does not definitely cover a write to a `g_*`/`*global*`/`*shared*`-named variable | **suspected** — judge whether the variable is truly shared and whether the lock scope should cover it; the detector does not prove a read/check relationship |
 | Lock held through check + mutate | **false-positive** |
 | `access()` + `fopen()` in same function, path is local | **dismissed** (may be safe if path not attacker-controlled) |
 | Check-then-act with no shared state | **false-positive** |
@@ -119,5 +123,5 @@ pthread_mutex_lock(&m); g_counter++; pthread_mutex_unlock(&m);
 |-------|----------|
 | Shared-data race (≥2 threads, ≥1 write, no lock) → memory corruption / UB | HIGH |
 | TOCTOU filesystem (`access`→`open`/`fopen`) on an attacker-influenced path | HIGH (CRITICAL if it crosses a privilege boundary) |
-| TOCTOU shared-state (check-then-act split across unlock) | MEDIUM (dismissed) |
+| TOCTOU shared-state (write outside a preceding lock; sharedness unproven) | MEDIUM (suspected) |
 | `access()`+`fopen()` where the path is local/trusted | MEDIUM (dismissed) |

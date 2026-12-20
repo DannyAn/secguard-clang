@@ -22,7 +22,8 @@
         "secguard_review": "allow",
         "secguard_db": "allow",
         "secguard_schema": "allow",
-        "secguard_def": "allow"
+        "secguard_def": "allow",
+        "secguard_verify": "allow"
       }
     }
   },
@@ -40,7 +41,8 @@
     "secguard_types": "allow",
     "secguard_metrics": "allow",
     "secguard_def": "allow",
-    "secguard_finalize": "allow"
+    "secguard_finalize": "allow",
+    "secguard_verify": "allow"
   },
   "plugin": ["secguard-context"]
 }

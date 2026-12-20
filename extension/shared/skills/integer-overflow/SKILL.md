@@ -23,12 +23,17 @@ The `category` field encodes the confidence tier the pipeline already computed:
 
 | Category | Pattern | Static verdict |
 |----------|---------|----------------|
-| `size_calc_overflow` | `malloc(n * m)` / `malloc(n * sizeof(T))` / `calloc(n, m)` | suspected |
+| `definite_overflow` | pure-literal product that overflows a 32-bit `int` (e.g. `100000 * 100000`) | confirmed |
+| `size_calc_overflow` | `malloc(n * m)` / `calloc(n, m)` with variable operands | suspected |
 | `size_mul_const_overflow` | `malloc(n * K)`, n is a function parameter and `K >= 256` | suspected |
 | `unsigned_sub_underflow` | unsigned `total - consumed` passed to an ordinary call | suspected |
 | `integer_overflow` | wraparound inside a bounds check | possible |
 | `shift_count_ub` | `x << 40` (count >= width) / `x << -1` (negative count) | confirmed |
 | `shift_signed_overflow` | `1 << 31` (signed literal past its signed range) | confirmed |
+
+`sizeof` products (`n * sizeof(T)`, `calloc(n, sizeof(T))`) are deliberately
+suppressed: `sizeof` yields a 64-bit `size_t` on LP64, so the product cannot
+overflow a 64-bit result. Do not expect a candidate for those shapes.
 
 Evidence file fragments:
 - **integer_overflow**: the site, with a category-shaped description (size calculation / unsigned subtraction underflow)
@@ -141,10 +146,10 @@ source cannot be read within the source budget, output `needs_more_evidence`
 ### Evidence closure (read before any source read)
 
 The candidate file already embeds the decisive cross-file facts the pipeline
-resolved: an in-scan callee body under `## Callee Definition` (Hint
-`callee@<file>:<line>`) and project macro bodies under `## Macro Definition`
-(Hint `macro@<name>`). Read those sections first — they are in-file and cost no
-lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
+resolved: an in-scan callee body under `## Callee Definition` when present (Hint
+`callee@<file>:<line>` where emitted) and project macro bodies under
+`## Macro Definition` when present (Hint `macro@<name>` where emitted). Read
+those sections first — they are in-file and cost no lookup. Only a fact that is NOT embedded may be resolved with `secguard_def` /
 `secguard def <symbol>` (batch related symbols); never grep the repository for a
 definition, and never dismiss a macro/callee as "out of scan" before checking
 the embedded section and the indexed lookup.
@@ -158,7 +163,7 @@ the embedded section and the indexed lookup.
 | Unsigned `total - consumed` passed to a call + no `consumed <= total` invariant | **confirmed** |
 | Unsigned subtraction inside a proven `consumed <= total` guard | **false-positive** |
 | `count * elem_size` with user-controlled `count`, no check | **confirmed** |
-| Constant expression (no variables) | **false-positive** |
+| Constant expression (no variables) | **false-positive** — an overflowing pure-literal product is `definite_overflow`, auto-confirmed and never reaches you |
 | A size variable assigned a single small constant (`size_t n = 10; malloc(n * n)`) — the convergence range flow proves it bounded and suppresses it | **false-positive** |
 | Arithmetic on `int` (signed) feeding malloc | **confirmed when it can wrap or go negative** — signed overflow is UB, and a negative `int` widened to `size_t` at the `malloc` call is the classic CWE-195 shape; **dismissed** only when the operands are provably bounded so the result cannot wrap or go negative |
 | `size_mul_const_overflow` where the parameter is raw user input and `K >= 256` | **confirmed** |
@@ -189,11 +194,11 @@ five subsections in `agent-body.md` → "Fix Strategy". Type-specific raw materi
 ### Examples
 
 ```c
-// CONFIRMED — n is attacker-controlled and the multiply is not guarded
-size_t n = len_from_net(); char *p = malloc(n * sizeof(T));
+// CONFIRMED — n and m are attacker-controlled and the multiply is not guarded
+size_t n = len_from_net(); size_t m = other_len(); char *p = malloc(n * m);
 
 // DISMISSED — the overflow check dominates the multiply
-if (n > SIZE_MAX / sizeof(T)) return; char *p = malloc(n * sizeof(T));
+if (n > SIZE_MAX / m) return; char *p = malloc(n * m);
 ```
 
 ### Severity Matrix

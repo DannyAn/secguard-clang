@@ -90,10 +90,10 @@ func init() {
 			"A caller/framework-supplied struct field dereferenced without a guard may be NULL on the empty/unusual path",
 			"The code null-checking the field elsewhere is evidence the field is nullable, not proof",
 		},
-		RequiredEvidence: []string{"dereference site", "count/length field gating the use", "same-file sibling null-guard evidence"},
+		RequiredEvidence: []string{"dereference site", "count/length field gating the use", "same-file sibling null-guard evidence plus this function's own guard"},
 		KnownLimitations: []string{
 			"Field nullness is open-world: a framework may guarantee non-null, which only the AI can judge",
-			"Only a SAME-FILE sibling guard is treated as proving evidence; self-only and cross-file type-anchored guards are pre-dismissed as non-proving (issue #200)",
+			"Only a SAME-FILE sibling guard combined with this function's own guard is kept; sibling-only, self-only, and cross-file type-anchored guards are pre-dismissed as non-proving (issues #200/#206)",
 		},
 	})
 }
@@ -115,7 +115,7 @@ func buildImplicitContractVerdictFacts(c Candidate) []VerdictFact {
 	if c.EvidenceKind != "" {
 		detail := fmt.Sprintf("the nullable treatment is proven in the %s — judge whether the missing precondition is a real contract gap", c.EvidenceKind)
 		if c.EvidenceKind == "sibling" {
-			detail = "a SAME-FILE sibling function with the same parameter struct type null-checks the same field — the same-TU comparison that makes this omission (rather than a design convention) the likely defect; judge whether the missing guard can actually see NULL"
+			detail = "a SAME-FILE sibling function with the same parameter struct type null-checks the same field, and this function also self-guards it — the same-TU comparison that makes this omission (rather than a design convention) the likely defect; judge whether the missing guard can actually see NULL"
 		}
 		facts = append(facts, VerdictFact{Token: "evidence-kind@" + c.EvidenceKind, Detail: detail})
 	}

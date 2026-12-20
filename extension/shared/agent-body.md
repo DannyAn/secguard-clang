@@ -147,6 +147,31 @@ repo-wide Grep counts as ONE source read, and you may use at most ONE per type
 (report it in `repo_greps`). If you already grepped for a symbol, use
 `secguard def` for its siblings rather than grepping again.
 
+**Machine claim verification — `secguard_verify` / `secguard verify`, for
+machine-checkable properties only.** When your verdict rests on a property the
+deterministic Independent Verification Kernel can check — a null guard
+dominating the sink, a NULL source reaching the dereference, a constant index
+vs a declared capacity — submit it as a structured Claim and let the machine
+re-derive the facts (it REFUSES fabricated guards and hallucinated statements):
+
+- `secguard_verify` with `claims` (a JSON string; on Bash hosts
+  `secguard verify --claim <file>` — write the JSON with the Write tool first,
+  never a heredoc). Claim shape: `[{"claim_id":"<unique>","vuln_type":"<type>",
+  "stance":"defect_present|defect_absent","target":{"file","function","line",
+  "variable","statement"},"counterevidence":[{"kind":"guard","file","line",
+  "variable"}]}]`.
+- `stance` encodes YOUR position: `defect_present` when you confirmed,
+  `defect_absent` when you dismissed on a guard/contract.
+- Read results by `finding_direction` — `supports_finding` / `against_finding`
+  / `inconclusive` — NEVER by state alone: REFUTED means the claim's stance was
+  overturned, so it flips meaning with the stance.
+- Every cited file:line must be one you actually read; the verifier checks the
+  real source and rejects invented ones.
+- Results persist to `verification_results` (idempotent on claim_id) and
+  change NOTHING in the export gate — a `against_finding` verdict on a
+  finding you confirmed is a signal to re-examine your reasoning and report
+  the contradiction, not an automatic override.
+
 **Call-site census — already in the Hint, never grep for callers.** The `callers@<census>`
 (divide-by-zero) and `callsites@<census>` (format-string/path-traversal, `N:all-literal`
 = every in-tree caller passes a compile-time constant) Hint tokens are a FULL
@@ -446,10 +471,12 @@ budget your effort, not to pre-judge the answer:
   `subject@<name>` = implicit-contract's struct parameter or
   sizeof-misuse's operand, `count-field@<field>` = the field gating the
   pointer use, `evidence-kind@<kind>` = where the nullable treatment is
-  proven (self/caller), `self-guard@N` = the field IS null-checked at line N
-  but the deref sits outside that guard (the scope gap is the defect),
-  `cond@<callee>` = double-free's conditional
-  first-release helper — its body decides the verdict)), so
+  proven (`sibling` is kept only together with this function's own guard;
+  sibling-only, `self`, and `sibling-weak` are pre-dismissed), `self-guard@N`
+  = the field IS null-checked at line N but the deref sits outside that guard
+  (the scope gap is the defect), `cond@<callee>` = double-free's first-release
+  helper — conditional only when `may-free` is present; its body decides the
+  verdict)), so
   you confirm or dismiss from the table
   itself (statement matches the evidence → confirmed; it is guarded/different →
   dismiss). Do NOT open the source file and do NOT open the `Evidence` candidate
@@ -615,10 +642,10 @@ finding was already persisted (e.g. this chunk is a retry) and was updated, not
 that a second finding exists. A `failed_count > 0` / `status: "partial"` means some
 findings did NOT land: read `failed_details`/`errors`, fix the call (usually a
 missing `scan_id`/`output_dir`), and write that chunk again. (The single-finding
-`--write` mode and the MCP `secguard_report` tool use `per_finding_action` /
-`per_finding_warning` instead; you use the batch path, so go by `failed_count` +
-`errors`.) Never re-run a write to "verify" — the write is idempotent; re-running
-never duplicates but wastes a turn.
+`--write` mode uses `per_finding_action` / `per_finding_warning`; the batch path,
+including the MCP `secguard_report` tool, returns `per_finding_warnings`. Use
+`failed_count` + `errors` for dropped rows.) Never re-run a write to "verify" —
+the write is idempotent; re-running never duplicates but wastes a turn.
 
 ## Fix Strategy (the `fix_strategy` field)
 

@@ -342,6 +342,36 @@ CREATE TABLE IF NOT EXISTS candidate_verdicts (
 
 CREATE INDEX IF NOT EXISTS idx_candidate_verdicts_scan_type ON candidate_verdicts(scan_id, vuln_type);
 
+-- ============================================================
+-- Verification Results (Independent Verification Kernel, Shadow Mode)
+-- ============================================================
+
+-- One row per verified claim, keyed by claim_id (issue #356 §10.6 "Claim and
+-- Verification Result are stored independently"). It is the audit trail of
+-- "secguard verify": re-running the same claim is an idempotent UPSERT
+-- (last-write-wins), it never touches findings.validation_status or the
+-- strict export gate, and finding_direction records the stance-oriented
+-- reading (supports_finding / against_finding / inconclusive) so a later
+-- consumer never has to reinterpret State against Stance.
+CREATE TABLE IF NOT EXISTS verification_results (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    claim_id          TEXT NOT NULL,
+    finding_id        INTEGER,
+    scan_id           TEXT,
+    vuln_type         TEXT NOT NULL,
+    stance            TEXT NOT NULL DEFAULT 'defect_present',
+    state             TEXT NOT NULL,
+    strength          TEXT NOT NULL,
+    finding_direction TEXT NOT NULL,
+    stale             BOOLEAN NOT NULL DEFAULT 0,
+    checks_json       TEXT NOT NULL,
+    created_at        INTEGER,
+    UNIQUE(claim_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_verification_results_finding ON verification_results(finding_id);
+CREATE INDEX IF NOT EXISTS idx_verification_results_scan ON verification_results(scan_id);
+
 CREATE TABLE IF NOT EXISTS function_summary (
     function_id        INTEGER PRIMARY KEY,
     return_nullable    BOOLEAN,

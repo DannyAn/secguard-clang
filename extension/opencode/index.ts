@@ -16,6 +16,7 @@ import secguard_schema from "./tools/secguard_schema"
 import secguard_types from "./tools/secguard_types"
 import secguard_metrics from "./tools/secguard_metrics"
 import secguard_finalize from "./tools/secguard_finalize"
+import secguard_verify from "./tools/secguard_verify"
 
 const pluginDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -33,6 +34,7 @@ const SECGUARD_TOOLS = [
   "secguard_types",
   "secguard_metrics",
   "secguard_finalize",
+  "secguard_verify",
 ]
 
 type YamlValue = string | YamlMap
@@ -171,6 +173,7 @@ export default {
         secguard_types,
         secguard_metrics,
         secguard_finalize,
+        secguard_verify,
       },
       config: async (cfg: any) => {
         cfg.command = cfg.command ?? {}

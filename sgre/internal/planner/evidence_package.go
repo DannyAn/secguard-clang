@@ -914,6 +914,9 @@ func buildHintParts(c Candidate, spec *VulnTypeSpec) []string {
 			if c.MayFree {
 				parts = append(parts, "may-free")
 			}
+			if c.CrossFunction {
+				parts = append(parts, "cross-function")
+			}
 			// The conditional helper's name: its body decides the verdict. When
 			// the helper is defined in the scan, its body is embedded under
 			// ## Callee Definition — the classifier judges the conditional

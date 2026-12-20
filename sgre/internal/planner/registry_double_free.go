@@ -14,8 +14,12 @@ func init() {
 		// One variable freed twice is one defect, not one per (first,second) pair.
 		ConvergeByVariable: true,
 		BuildEvidence: func(c Candidate) []EvidenceFragment {
+			detail := fmt.Sprintf("variable %s freed twice in function %s", c.VariableName, c.FunctionName)
+			if c.CrossFunction {
+				detail = fmt.Sprintf("variable %s is freed in two different functions through a return-dangling alias (the reported function is the second free)", c.VariableName)
+			}
 			frags := []EvidenceFragment{
-				{Type: "double_free", Role: "sink", Detail: fmt.Sprintf("variable %s freed twice in function %s", c.VariableName, c.FunctionName)},
+				{Type: "double_free", Role: "sink", Detail: detail},
 			}
 			if c.FirstFree > 0 {
 				detail := fmt.Sprintf("first free(%s) at line %d", c.VariableName, c.FirstFree)
@@ -61,7 +65,7 @@ func buildDoubleFreeVerdictFacts(c Candidate) []VerdictFact {
 	if c.FirstCallee != "" {
 		facts = append(facts, VerdictFact{
 			Token:  "cond@" + c.FirstCallee,
-			Detail: fmt.Sprintf("helper %s performs the conditional first release — its body decides the verdict", c.FirstCallee),
+			Detail: fmt.Sprintf("helper %s performs the first release — conditional only when `may-free` is also present; its body decides whether the release runs on all or some paths", c.FirstCallee),
 		})
 	}
 	return facts
