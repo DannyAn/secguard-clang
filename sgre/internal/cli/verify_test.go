@@ -37,8 +37,7 @@ func TestVerifyCmdEndToEnd(t *testing.T) {
 	}
 	s := db.NewStore(d)
 	fileID, _ := s.InsertFile(ctx, &db.File{Path: srcPath, Checksum: checksumHex([]byte(src)), LOC: 4})
-	fnID, _ := s.InsertFunction(ctx, &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 4})
-	_, _ = s.InsertVariable(ctx, &db.Variable{FunctionID: fnID, Name: "p", IsPointer: true})
+	_, _ = s.InsertFunction(ctx, &db.Function{FileID: fileID, Name: "f", StartLine: 1, EndLine: 4})
 	s.Close()
 
 	claimFile := filepath.Join(root, "claim.json")

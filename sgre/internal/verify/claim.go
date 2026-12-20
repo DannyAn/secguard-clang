@@ -64,13 +64,35 @@ type Obligation struct {
 	ID string `json:"id"` // e.g. OBJECT_IDENTIFIED, SINK_LOCATED, BOUNDARY_VIOLATION
 }
 
+// Stance is the claim's position on the defect (issue #356 §4.2 claim_type).
+// It fixes the READING DIRECTION of the aggregate verdict: REFUTED means the
+// claim's position was overturned, so a defect_present claim refuted leans
+// false-positive while a defect_absent claim refuted leans true-positive.
+const (
+	// StanceDefectPresent: the claim asserts the defect EXISTS (the default —
+	// an auto-generated finding claim and an AI confirming a candidate both
+	// take this stance).
+	StanceDefectPresent = "defect_present"
+	// StanceDefectAbsent: the claim asserts the defect DOES NOT hold (an AI
+	// rejecting a finding on a cited guard/contract takes this stance).
+	StanceDefectAbsent = "defect_absent"
+)
+
+// ValidStance reports whether s is a known stance.
+func ValidStance(s string) bool {
+	return s == StanceDefectPresent || s == StanceDefectAbsent
+}
+
 // Claim is a structured defect claim submitted for machine verification. It is
 // the AI's assertion about WHAT the program facts are, not a free-text verdict:
 // the verifier re-derives every fact from SGRE and compares.
 type Claim struct {
-	ClaimID     string            `json:"claim_id"`
-	FindingID   int64             `json:"finding_id,omitempty"`
-	VulnType    string            `json:"vuln_type"`
+	ClaimID   string `json:"claim_id"`
+	FindingID int64  `json:"finding_id,omitempty"`
+	VulnType  string `json:"vuln_type"`
+	// Stance orients the verdict (see the Stance constants). Empty defaults
+	// to defect_present, so pre-stance claims keep their original reading.
+	Stance      string            `json:"stance,omitempty"`
 	DetectorID  string            `json:"detector_id,omitempty"`
 	Snapshot    SourceSnapshot    `json:"source_snapshot,omitempty"`
 	Target      Target            `json:"target"`
@@ -96,6 +118,9 @@ type Claim struct {
 func (c *Claim) ValidateSchema() error {
 	if strings.TrimSpace(c.ClaimID) == "" {
 		return fmt.Errorf("claim_id is required")
+	}
+	if c.Stance != "" && !ValidStance(c.Stance) {
+		return fmt.Errorf("stance %q must be %q or %q", c.Stance, StanceDefectPresent, StanceDefectAbsent)
 	}
 	if strings.TrimSpace(c.VulnType) == "" {
 		return fmt.Errorf("vuln_type is required")

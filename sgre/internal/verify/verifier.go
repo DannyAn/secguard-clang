@@ -39,6 +39,18 @@ const (
 	StrengthConstraintChecked Strength = "CONSTRAINT_CHECKED"
 )
 
+// FindingDirection is the verdict's reading direction for the underlying
+// finding, derived from State x Stance. It exists so a downstream tally never
+// has to guess what REFUTED means: a refuted defect_present claim leans
+// false-positive, a refuted defect_absent claim leans true-positive.
+type FindingDirection string
+
+const (
+	DirectionSupportsFinding FindingDirection = "supports_finding"
+	DirectionAgainstFinding  FindingDirection = "against_finding"
+	DirectionInconclusive    FindingDirection = "inconclusive"
+)
+
 // CheckStatus is one atomic check's outcome.
 type CheckStatus string
 
@@ -62,7 +74,14 @@ type Result struct {
 	ClaimID  string   `json:"claim_id"`
 	State    State    `json:"state"`
 	Strength Strength `json:"strength"`
-	Checks   []Check  `json:"checks"`
+	// Stance is the claim's position (echoed from the claim; default
+	// defect_present), so the reader interprets State in the right direction.
+	Stance string `json:"stance,omitempty"`
+	// FindingDirection is the State x Stance reading for the underlying
+	// finding: supports_finding / against_finding / inconclusive. A tally must
+	// read this field, never State alone.
+	FindingDirection FindingDirection `json:"finding_direction"`
+	Checks           []Check          `json:"checks"`
 	// Stale reports that the source snapshot no longer matches the index; the
 	// facts on disk have drifted and the claim must not be applied.
 	Stale bool `json:"stale,omitempty"`
@@ -86,14 +105,27 @@ func New(store db.Store, roots ...string) *Verifier {
 
 // Verify runs every applicable check on the claim and returns the aggregate
 // result. Aggregate precedence (worst wins): ERROR > REFUTED > UNKNOWN >
-// UNSUPPORTED > VERIFIED.
+// UNSUPPORTED > VERIFIED. A REFUTED result always means THE CLAIM'S STANCE was
+// overturned (a necessary condition of the claim's position failed); the
+// reading for the underlying finding comes from FindingDirection, never from
+// State alone.
 func (v *Verifier) Verify(ctx context.Context, c *Claim) Result {
 	res := Result{ClaimID: c.ClaimID}
 	if err := c.ValidateSchema(); err != nil {
+		// A schema error is a transport failure, not a refutation of the
+		// claim's position: it must stay ERROR (inconclusive) rather than be
+		// folded by finish's fail→REFUTED rule.
 		res.State = StateError
+		res.Strength = StrengthFactChecked
+		res.Stance = c.Stance
+		res.FindingDirection = DirectionInconclusive
 		res.Checks = append(res.Checks, Check{Kind: "schema", Status: CheckFail, Reason: err.Error()})
 		return res
 	}
+	if c.Stance == "" {
+		c.Stance = StanceDefectPresent
+	}
+	res.Stance = c.Stance
 	res.Checks = append(res.Checks, Check{Kind: "schema", Status: CheckPass})
 
 	file := v.checkFile(ctx, c, &res)
@@ -286,8 +318,11 @@ func (v *Verifier) checkEvidence(ctx context.Context, c *Claim, res *Result) {
 
 // checkCounterevidence verifies each claimed counter-example is real: a cited
 // guard line must exist, hold a null/guard check on the variable, and sit before
-// the sink inside the same function. A fabricated guard (the AI "found" a guard
-// that is not there) fails the claim.
+// the sink inside the same function. The outcome is stance-oriented: a fabricated
+// guard overturns a defect_absent claim (its dismissal basis is false → REFUTED)
+// but only degrades a defect_present claim to UNKNOWN (an ineffective cited
+// counter-example does not refute the defect assertion itself — the claim's
+// author must fix or drop the citation and resubmit).
 func (v *Verifier) checkCounterevidence(ctx context.Context, c *Claim, res *Result) {
 	for i, ce := range c.Counter {
 		if ce.Kind != "guard" {
@@ -295,9 +330,15 @@ func (v *Verifier) checkCounterevidence(ctx context.Context, c *Claim, res *Resu
 				Reason: fmt.Sprintf("counterevidence[%d] kind %q is not checkable yet", i, ce.Kind)})
 			continue
 		}
+		invalidStatus := CheckUnknown
+		invalidNote := "the cited counter-evidence is invalid; fix or drop it and resubmit the claim"
+		if c.Stance == StanceDefectAbsent {
+			invalidStatus = CheckFail
+			invalidNote = "the dismissal basis is fabricated, so the defect_absent claim is overturned"
+		}
 		if ce.Line <= 0 || strings.TrimSpace(ce.File) == "" {
-			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckFail,
-				Reason: fmt.Sprintf("counterevidence[%d] guard has no file/line", i)})
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: invalidStatus,
+				Reason: fmt.Sprintf("counterevidence[%d] guard has no file/line: %s", i, invalidNote)})
 			continue
 		}
 		line := report.SourceLineText(ce.File, ce.Line, v.roots...)
@@ -311,16 +352,16 @@ func (v *Verifier) checkCounterevidence(ctx context.Context, c *Claim, res *Resu
 			variable = c.Target.Variable
 		}
 		if ce.Line >= c.Target.Line {
-			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckFail,
-				Reason: fmt.Sprintf("cited guard %s:%d is at/after the sink line %d and cannot dominate it", ce.File, ce.Line, c.Target.Line)})
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: invalidStatus,
+				Reason: fmt.Sprintf("cited guard %s:%d is at/after the sink line %d and cannot dominate it: %s", ce.File, ce.Line, c.Target.Line, invalidNote)})
 			continue
 		}
 		if isNullGuard(line, variable) {
 			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckPass,
 				Reason: fmt.Sprintf("guard %s:%d is a real null check on %q before the sink", ce.File, ce.Line, variable)})
 		} else {
-			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: CheckFail,
-				Reason: fmt.Sprintf("cited guard %s:%d is %q, not a null check on %q", ce.File, ce.Line, line, variable)})
+			res.Checks = append(res.Checks, Check{Kind: "counterevidence", Status: invalidStatus,
+				Reason: fmt.Sprintf("cited guard %s:%d is %q, not a null check on %q: %s", ce.File, ce.Line, line, variable, invalidNote)})
 		}
 	}
 }
@@ -369,10 +410,17 @@ func (v *Verifier) checkBoundary(ctx context.Context, c *Claim, res *Result) {
 // checkGuardDominance is the P1 control-flow constraint: for a claimed guard it
 // builds the function's statement-level CFG (reusing graph.BuildStmtCFG) and
 // checks whether the guard's condition actually DOMINATES the sink — i.e. every
-// path to the sink passes through the guard. A guard that does not dominate (a
-// conditional guard on another branch) is a wrong control-flow claim and fails.
-// This is a necessary, not sufficient, condition for protection: it proves the
-// guard is on the path, not that its null-checked branch is the only safe one.
+// path to the sink passes through the guard. The outcome is stance-oriented:
+//
+//   - defect_present: a DOMINATING guard overturns the defect claim (REFUTED,
+//     leaning false-positive); a non-dominating guard only invalidates that
+//     cited counter-evidence (UNKNOWN — the defect assertion itself stands).
+//   - defect_absent: a DOMINATING guard validates the dismissal (VERIFIED,
+//     leaning false-positive); a non-dominating guard overturns the dismissal
+//     (REFUTED, leaning true-positive).
+//
+// Dominance is a necessary, not sufficient, condition for protection: it proves
+// the guard is on the path, not that its null-checked branch is the only safe one.
 func (v *Verifier) checkGuardDominance(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
 	if len(c.Counter) == 0 {
 		return
@@ -398,11 +446,21 @@ func (v *Verifier) checkGuardDominance(ctx context.Context, c *Claim, file *db.F
 			continue // the lexical check already reported a non-guard / late guard
 		}
 		if cfg.ReachesAvoiding(cfg.Entry, map[int]bool{guard.ID: true}, sink.ID) {
-			res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckFail,
-				Reason: fmt.Sprintf("guard[%d] %s:%d does not dominate the sink: a path reaches line %d without passing through it", i, ce.File, ce.Line, c.Target.Line)})
+			if c.Stance == StanceDefectAbsent {
+				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckFail,
+					Reason: fmt.Sprintf("guard[%d] %s:%d does not dominate the sink: a path reaches line %d without passing through it, so the dismissal is overturned", i, ce.File, ce.Line, c.Target.Line)})
+			} else {
+				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckUnknown,
+					Reason: fmt.Sprintf("guard[%d] %s:%d does not dominate the sink (a path reaches line %d without it), so this cited counter-evidence does not protect the dereference", i, ce.File, ce.Line, c.Target.Line)})
+			}
 		} else {
-			res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckPass,
-				Reason: fmt.Sprintf("guard[%d] %s:%d dominates the sink (every path passes through it)", i, ce.File, ce.Line)})
+			if c.Stance == StanceDefectAbsent {
+				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckPass,
+					Reason: fmt.Sprintf("guard[%d] %s:%d dominates the sink (every path passes through it): the dismissal basis holds", i, ce.File, ce.Line)})
+			} else {
+				res.Checks = append(res.Checks, Check{Kind: "guard_dominance", Status: CheckFail,
+					Reason: fmt.Sprintf("guard[%d] %s:%d dominates the sink (every path passes through it): the claimed defect is protected against on every path", i, ce.File, ce.Line)})
+			}
 		}
 	}
 }
@@ -410,10 +468,17 @@ func (v *Verifier) checkGuardDominance(ctx context.Context, c *Claim, file *db.F
 // checkNullReachability is the P1 dataflow constraint for null-deref: it reuses
 // the persisted security_events (NULL_VALUE / NULL_GUARD / DEREFERENCE) and the
 // statement CFG to check whether a NULL source actually REACHES the claimed
-// dereference, treating reassignments of the variable and null guards as kills.
-// A claim whose dereference has no reaching null source (a reassignment or guard
-// intervenes on every path) is refuted — this is what rejects an auto-confirmed
-// false positive like `p = NULL; ...; for (p = input; *p; p++)`.
+// dereference. A kill is a statement that reassigns a NON-null value to the
+// variable; the check is PATH-SENSITIVE — a null source reaches the dereference
+// when the CFG contains a path from the source to the deref that traverses NO
+// kill node (cfg.ReachesAvoiding). A conditional kill inside an if-branch
+// therefore does NOT mask a null source on the fall-through path (the
+// source-order heuristic wrongly REFUTED `p = NULL; if (c) p = input; *p`).
+// Only when a null source or the deref cannot be resolved to a CFG node does
+// the check fall back to the conservative source-order heuristic.
+// A claim whose dereference has no reaching null source is refuted — this is
+// what rejects an auto-confirmed false positive like
+// `p = NULL; ...; for (p = input; *p; p++)`.
 func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db.File, fn *db.Function, res *Result) {
 	if c.VulnType != "null-deref" || !simpleIdentifier(c.Target.Variable) {
 		return
@@ -448,42 +513,100 @@ func (v *Verifier) checkNullReachability(ctx context.Context, c *Claim, file *db
 		}
 	}
 
-	// A reassignment of the variable between a null source and the dereference
-	// (source order) kills the null. Collect those positions from the CFG's
-	// statement nodes.
-	var kills []eventLoc
+	// Kill nodes: statement nodes that reassign a non-null value to the
+	// variable. Control headers (if/while/for) are EXCLUDED: their Text()
+	// spans the whole block, so a reassignment inside the block would be
+	// misattributed to the header — and the header dominates every later
+	// node, which would mask ALL paths. The block's statements have their own
+	// leaf nodes, so no kill is lost. The deref node itself is removed from
+	// the kill set so a node that both reassigns and dereferences (a
+	// for-update `p = p->next`) can still be the reachability target.
+	killIDs := map[int]bool{}
 	for _, n := range cfg.Nodes {
-		if n.Kind != "stmt" || n.Stmt.Text() == "" {
+		if n.Kind != "stmt" || n.IsControl || n.Stmt.Text() == "" {
 			continue
 		}
 		if reassigns(n.Stmt.Text(), c.Target.Variable) {
-			kills = append(kills, eventLoc{line: n.StartLine, column: n.StartColumn})
+			killIDs[n.ID] = true
 		}
 	}
 
+	derefNode := cfg.NodeAtColumn(derefLoc.line, derefLoc.column)
+	srcNodes := make([]*graph.StmtNode, 0, len(nulls))
+	for _, s := range nulls {
+		srcNodes = append(srcNodes, cfg.NodeAtColumn(s.line, s.column))
+	}
+	if derefNode == nil {
+		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckUnknown,
+			Reason: fmt.Sprintf("no CFG statement node contains the dereference at line %d; path-sensitive check unavailable", c.Target.Line)})
+		return
+	}
+	delete(killIDs, derefNode.ID)
+
 	reached := false
 	var reachedSrc eventLoc
-	for _, s := range nulls {
-		killed := false
-		for _, k := range kills {
-			if afterLoc(k, s) && !afterLoc(k, derefLoc) {
-				killed = true
+	var viaCfg bool
+	for i, s := range nulls {
+		if srcNodes[i] == nil {
+			// This source does not resolve to a CFG node (e.g. it sits in a
+			// macro or declaration the CFG does not model). Fall back to the
+			// source-order heuristic for it rather than dropping the source
+			// (a dropped source could wrongly REFUTE the claim).
+			if reachesBySourceOrder(s, derefLoc, killNodesLocs(cfg, c.Target.Variable)) {
+				reached = true
+				reachedSrc = s
 				break
 			}
+			continue
 		}
-		if !killed {
+		if cfg.ReachesAvoiding(srcNodes[i].ID, killIDs, derefNode.ID) {
 			reached = true
 			reachedSrc = s
+			viaCfg = true
 			break
 		}
 	}
 	if reached {
+		method := "source-order fallback"
+		if viaCfg {
+			method = "CFG path check"
+		}
 		res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckPass,
-			Reason: fmt.Sprintf("NULL source at line %d reaches the dereference (no reassignment intervenes)", reachedSrc.line)})
+			Reason: fmt.Sprintf("NULL source at line %d reaches the dereference at line %d (%s: no kill intervenes on that path)", reachedSrc.line, c.Target.Line, method)})
 		return
 	}
 	res.Checks = append(res.Checks, Check{Kind: "null_reachability", Status: CheckFail,
-		Reason: fmt.Sprintf("no NULL source reaches the dereference at line %d — a reassignment intervenes", c.Target.Line)})
+		Reason: fmt.Sprintf("no NULL source reaches the dereference at line %d — every CFG path from each NULL source to the dereference passes through a reassignment kill", c.Target.Line)})
+}
+
+// killNodesLocs returns the source positions of the statement nodes that
+// reassign a non-null value to the variable (the kill set, as locations).
+// Control headers are excluded for the same reason as in the path-sensitive
+// kill set: their text spans the whole block.
+func killNodesLocs(cfg *graph.StmtCFG, variable string) []eventLoc {
+	var kills []eventLoc
+	for _, n := range cfg.Nodes {
+		if n.Kind != "stmt" || n.IsControl || n.Stmt.Text() == "" {
+			continue
+		}
+		if reassigns(n.Stmt.Text(), variable) {
+			kills = append(kills, eventLoc{line: n.StartLine, column: n.StartColumn})
+		}
+	}
+	return kills
+}
+
+// reachesBySourceOrder is the legacy heuristic: a null source reaches the deref
+// when no kill position sits strictly between them in source order. It
+// over-refutes conditional kills (the kill in an if-branch is treated as
+// certain) — kept only as the fallback for sources the CFG cannot localize.
+func reachesBySourceOrder(s, derefLoc eventLoc, kills []eventLoc) bool {
+	for _, k := range kills {
+		if afterLoc(k, s) && !afterLoc(k, derefLoc) {
+			return false
+		}
+	}
+	return true
 }
 
 // afterLoc reports whether a is after b in source order (line, then column).
@@ -635,11 +758,20 @@ func findControlNode(cfg *graph.StmtCFG, line int) *graph.StmtNode {
 	return nil
 }
 
-// finish folds the check list into the aggregate state and strength.
+// constraintKinds are the check kinds that exercise a real program-constraint
+// verification (issue §6.2 CONSTRAINT_CHECKED), as opposed to fact lookups.
+var constraintKinds = map[string]bool{
+	"constraint":        true, // buffer-overflow constant-index vs capacity
+	"guard_dominance":   true, // CFG dominance of a cited guard
+	"null_reachability": true, // CFG path-sensitive null-source reachability
+}
+
+// finish folds the check list into the aggregate state, strength, and the
+// stance-oriented finding direction.
 func (v *Verifier) finish(res Result) Result {
 	strength := StrengthFactChecked
 	for _, c := range res.Checks {
-		if c.Kind == "constraint" && c.Status == CheckPass {
+		if constraintKinds[c.Kind] && c.Status == CheckPass {
 			strength = StrengthConstraintChecked
 		}
 	}
@@ -648,6 +780,7 @@ func (v *Verifier) finish(res Result) Result {
 		switch c.Status {
 		case CheckFail:
 			res.State = StateRefuted
+			res.FindingDirection = directionFor(res.Stance, res.State)
 			return res
 		case CheckUnknown:
 			res.State = StateUnknown
@@ -660,7 +793,28 @@ func (v *Verifier) finish(res Result) Result {
 	if res.State == "" {
 		res.State = StateVerified
 	}
+	res.FindingDirection = directionFor(res.Stance, res.State)
 	return res
+}
+
+// directionFor maps State x Stance to the reading for the underlying finding.
+// State alone is ambiguous: REFUTED means the CLAIM's position was overturned,
+// so it leans false-positive for a defect_present claim and true-positive for a
+// defect_absent claim.
+func directionFor(stance string, state State) FindingDirection {
+	switch state {
+	case StateVerified:
+		if stance == StanceDefectAbsent {
+			return DirectionAgainstFinding
+		}
+		return DirectionSupportsFinding
+	case StateRefuted:
+		if stance == StanceDefectAbsent {
+			return DirectionSupportsFinding
+		}
+		return DirectionAgainstFinding
+	}
+	return DirectionInconclusive
 }
 
 func requiresPointer(vulnType string) bool {
