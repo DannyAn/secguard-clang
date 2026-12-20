@@ -100,7 +100,8 @@ Each type has a matching agent skill under `extension/shared/skills/<type>/SKILL
 curl -L https://github.com/DannyAn/secguard-clang/releases/latest/download/secguard-0.8.0.zip -o secguard.zip
 unzip secguard.zip
 
-# install into every supported agent surface + the CLI binary
+# install every supported agent surface (each plugin bundles its own secguard;
+# the installer never writes ~/.local/bin or any other PATH directory)
 ./install.sh
 
 # or target one surface
@@ -121,10 +122,9 @@ Each release also ships `secguard-clang-plugins-<version>.zip`, which contains o
 ```bash
 git clone https://github.com/DannyAn/secguard-clang.git
 cd secguard-clang
-./build.sh                 # binary → bin/secguard
-./build.sh --install       # binary → ~/.local/bin
+./build.sh                 # standalone binary → bin/secguard (not installed to PATH)
 ./build.sh --package       # release package
-./deploy.sh all            # build + install the agent extensions
+./deploy.sh all            # build + install the agent extensions (each plugin bundles secguard)
 ```
 
 `./deploy.sh` targets `opencode`, `opencode-nga`, `claude-code`, `claude-cac`, `dsh`, or `all`, and accepts `--no-binary` to skip the binary build.
@@ -132,7 +132,8 @@ cd secguard-clang
 ### DeepSeek Harness
 
 ```bash
-./release/install-dsh.sh
+./deploy.sh dsh                 # builds the binary and bundles it into the preset
+# or: ./build.sh && ./release/install-dsh.sh
 ```
 
 Then select the **SecGuard Security Audit** preset in DeepSeek Harness.
@@ -167,7 +168,10 @@ source line falls on a changed line, and dedupe them against past findings — u
 review a change set without re-surfacing pre-existing issues. Outside a git repository
 they fail instead of silently degrading to a full scan.
 
-Or drive the CLI directly (rarely needed — mainly CI and scripting):
+Or drive the standalone CLI directly (rarely needed — mainly CI and scripting).
+Use the binary's path (for example `./secguard-darwin-arm64` from a release package
+or `./bin/secguard` after a source build); it is never installed to `~/.local/bin`
+or `/usr/local/bin`.
 
 ```bash
 secguard scan ./src        # index + graph + detect + converge + auto-confirm + candidates

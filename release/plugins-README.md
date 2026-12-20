@@ -32,11 +32,17 @@ amd64/arm64）。定制版（claude-cac / opencode-nga）另带 `codeagent-exten
    - Claude Code / CAC：`/secguard-clang:secguard`
    - OpenCode：`/secguard-clang/secguard`
 
-## 二进制解析（双路径）
+## 二进制解析（仅插件目录）
 
-- **OpenCode**：工具自动优先用插件内嵌 `bin/` 二进制，无则回退 PATH 上的 `secguard`。
-- **Claude Code / CAC**：`/secguard` 命令通过 `${CLAUDE_PLUGIN_ROOT}/bin` 优先用内嵌二进制；
-  agent 内部的 `secguard` Bash 调用走 PATH（市场安装时建议同时把 CLI 装到 PATH，或由企业市场编排 PATH）。
+- **OpenCode / OpenCode-NGA**：工具只使用插件内嵌 `bin/` 的
+  `secguard-<os>-<arch>[.exe]`；缺失时直接报错，不回退 PATH（避免旧版全局二进制遮蔽）。
+- **Claude Code / CAC**：插件内嵌 `bin/`；`/secguard` 命令与 agent 通过
+  `${CLAUDE_PLUGIN_ROOT}/bin` 解析，不依赖全局 PATH。
+- **DSH**：preset 安装时把二进制内置到 `${DSH_HOME}/.agent-presets/secguard-clang/bin/`，
+  agent 指令使用该绝对路径，不依赖 PATH。
+
+`secguard` 永远不会被安装到 `~/.local/bin` 或 `/usr/local/bin`。需要独立 CLI 时，直接运行
+发行包根目录或仓库 `bin/` 里的二进制。
 
 ## 校验
 
