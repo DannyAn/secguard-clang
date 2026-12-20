@@ -12,7 +12,11 @@ async function withKill(proc: { text(): Promise<string>, kill(): void }, ms: num
   try {
     return await proc.text()
   } catch (e: any) {
-    throw new Error(`${label} outcome_unknown after ${ms}ms (subprocess killed; finalize is idempotent — re-run it, never rescan): ${e?.message || e}`)
+    const err: any = new Error(`${label} outcome_unknown after ${ms}ms (subprocess killed; finalize is idempotent — re-run it, never rescan): ${e?.message || e}`)
+    err.stdout = e?.stdout
+    err.stderr = e?.stderr
+    err.exitCode = e?.exitCode
+    throw err
   } finally {
     clearTimeout(timer)
   }
@@ -58,7 +62,21 @@ export default tool({
       const result = await withKill(Bun.$`${cmd}`.cwd(workDir).quiet(), timeoutMs, "secguard finalize")
       return result.trim()
     } catch (e: any) {
-      const err = e?.stderr?.toString()?.trim() || e?.message || String(e)
+      // A failed finalize still prints its structured envelope (status=failed)
+      // before exiting non-zero. Preserve it instead of collapsing the result
+      // into a generic error: the caller needs incomplete_types / replayed data.
+      const stdout = e?.stdout?.toString()?.trim() || ""
+      let stdoutErr = ""
+      if (stdout) {
+        try {
+          const parsed = JSON.parse(stdout)
+          if (parsed && typeof parsed === "object" && typeof parsed.status === "string") {
+            return JSON.stringify(parsed, null, 2)
+          }
+          if (parsed && typeof parsed.error === "string") stdoutErr = parsed.error
+        } catch { /* stdout was not the JSON envelope; use the error path below */ }
+      }
+      const err = e?.stderr?.toString()?.trim() || stdoutErr || e?.message || String(e)
       const notFound = /no sgre\.db|no database|not found|run 'secguard scan'/i.test(err)
       return JSON.stringify(
         {

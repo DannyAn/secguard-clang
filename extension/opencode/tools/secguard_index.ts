@@ -12,15 +12,18 @@ export default tool({
       .string()
       .optional()
       .describe("Target path to index. Defaults to current workspace root."),
+    db_path: tool.schema
+      .string()
+      .optional()
+      .describe("Path to sgre.db; omit for <workdir>/.codeagent/secguard-clang/.sgre/sgre.db. Pass the scan's DB when your working directory is not the project root."),
   },
   async execute(args, context) {
     let workDir = context.directory || context.worktree || "."
     if (workDir === "/") workDir = "."
     const secguardBin = findSecguard(context)
     const targetPath = args.path || workDir
-    const sgreDir = path.join(workDir, ".codeagent", "secguard-clang", ".sgre")
-    if (!fs.existsSync(sgreDir)) fs.mkdirSync(sgreDir, { recursive: true })
-    const dbPath = path.join(sgreDir, "sgre.db")
+    const dbPath = args.db_path || path.join(workDir, ".codeagent", "secguard-clang", ".sgre", "sgre.db")
+    if (!fs.existsSync(path.dirname(dbPath))) fs.mkdirSync(path.dirname(dbPath), { recursive: true })
 
     try {
       const result = await Bun.$`${secguardBin} index --db ${dbPath} ${targetPath}`

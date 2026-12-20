@@ -514,9 +514,15 @@ func buildBufferVerdictFacts(c Candidate) []VerdictFact {
 	if idx != "" {
 		idx = compactHintValue(idx)
 		if _, err := strconv.Atoi(strings.TrimSpace(idx)); err == nil {
+			detail := fmt.Sprintf("constant index/copy size %s against the capacity — judge it against cap@ in the correct byte/element units", idx)
+			switch c.Category {
+			case "array_oob_write", "heap_oob_write", "bounded_copy_overflow", "secure_copy_overflow",
+				"secure_scanf_overflow", "format_overflow", "array_oob_read", "heap_oob_read":
+				detail = fmt.Sprintf("constant index/copy size %s — the detector proved it reaches past cap@, machine-proved out-of-bounds", idx)
+			}
 			facts = append(facts, VerdictFact{
 				Token:  "idx@" + idx,
-				Detail: fmt.Sprintf("constant index/copy size %s against the capacity — the detector already proved it reaches past cap@, machine-proved out-of-bounds", idx),
+				Detail: detail,
 			})
 		} else {
 			facts = append(facts, VerdictFact{

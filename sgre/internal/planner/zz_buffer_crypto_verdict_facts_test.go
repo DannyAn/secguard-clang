@@ -20,8 +20,8 @@ func TestBuildVerdictFacts_CryptoMisuse(t *testing.T) {
 	if facts[0].Token != "reason@DES is weak (56-bit key)" {
 		t.Errorf("reason token = %q", facts[0].Token)
 	}
-	if !strings.Contains(facts[0].Detail, "line 12") || !strings.Contains(facts[0].Detail, "regardless of call context") {
-		t.Errorf("reason detail must name the line and that the primitive itself is broken:\n%s", facts[0].Detail)
+	if !strings.Contains(facts[0].Detail, "line 12") || !strings.Contains(facts[0].Detail, "judge the use context") {
+		t.Errorf("reason detail must name the line and leave the use-context judgment to the classifier:\n%s", facts[0].Detail)
 	}
 	if facts[1].Token != "key-size@7" {
 		t.Errorf("key-size token = %q", facts[1].Token)

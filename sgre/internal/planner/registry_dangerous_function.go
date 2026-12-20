@@ -27,21 +27,20 @@ func init() {
 }
 
 // buildDangerousFunctionVerdictFacts renders the decisive facts for a
-// dangerous-function candidate: the policy rule name (banned-function /
-// obsolete-api / assert-usage / ...), the replacement (when the rule carries
-// one), and the call's expression. The AI classifies from these + the
-// whole-function Code Context without opening the raw source.
+// dangerous-function candidate: the detector category and banned API name plus
+// the call's expression. The AI classifies from these + the whole-function Code
+// Context without opening the raw source.
 //
-// The policy@<category> token is the key signal: a banned-function /
-// obsolete-api call is a POLICY violation (the function itself is the defect,
-// no context matters), while assert_usage needs the AI to judge whether the
-// assert guards caller input (a defect) or an internal invariant (fine).
+// The policy@<category> token is the key signal: process_exit is the
+// policy-flagged category, while assert_usage needs the AI to judge whether the
+// assert guards caller input (a defect) or an internal invariant (fine). Every
+// category is still a policy finding, not a memory-safety proof.
 func buildDangerousFunctionVerdictFacts(c Candidate) []VerdictFact {
 	facts := make([]VerdictFact, 0, 4)
 	if c.Category != "" {
 		facts = append(facts, VerdictFact{
 			Token:  "policy@" + c.Category,
-			Detail: "policy rule: " + c.Category + " (banned_function / obsolete_api are POLICY violations — the function itself is the defect; assert_usage needs intent judgment)",
+			Detail: "the banned-function POLICY category: " + c.Category + " (process_exit is the policy-flagged category; assert_usage needs intent judgment; there is no banned_function category)",
 		})
 	}
 	if c.VariableName != "" {

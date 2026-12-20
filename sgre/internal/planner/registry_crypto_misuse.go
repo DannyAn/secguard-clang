@@ -43,7 +43,7 @@ func buildCryptoMisuseVerdictFacts(c Candidate) []VerdictFact {
 	if c.CryptoReason != "" {
 		facts = append(facts, VerdictFact{
 			Token:  "reason@" + c.CryptoReason,
-			Detail: fmt.Sprintf("the detector's observed weakness at line %d: %s — the primitive itself is broken regardless of call context", c.Line, c.CryptoReason),
+			Detail: fmt.Sprintf("the detector's observed weakness at line %d: %s — the primitive is weak, but judge the use context in the Code Context: a security role (password hash/signature/encryption key/nonce) confirms, while a non-security checksum/UI/test use dismisses", c.Line, c.CryptoReason),
 		})
 	}
 	if c.CryptoKeySize > 0 {

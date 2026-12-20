@@ -11,12 +11,16 @@ export default tool({
       .boolean()
       .optional()
       .describe("List recent runs (newest first) instead of just the latest scan."),
+    db_path: tool.schema
+      .string()
+      .optional()
+      .describe("Path to sgre.db; omit for <workdir>/.codeagent/secguard-clang/.sgre/sgre.db. Pass the scan's DB when your working directory is not the project root."),
   },
   async execute(args, context) {
     let workDir = context.directory || context.worktree || "."
     if (workDir === "/") workDir = "."
     const secguardBin = findSecguard(context)
-    const dbPath = path.join(workDir, ".codeagent", "secguard-clang", ".sgre", "sgre.db")
+    const dbPath = args.db_path || path.join(workDir, ".codeagent", "secguard-clang", ".sgre", "sgre.db")
 
     try {
       const cmd = args.all
