@@ -25,6 +25,25 @@
         "secguard_def": "allow",
         "secguard_verify": "allow"
       }
+    },
+    "security-validator": {
+      "mode": "all",
+      "temperature": 0.1,
+      "steps": 60,
+      "permission": {
+        "edit": "deny",
+        "bash": {
+          "secguard*": "allow",
+          "*": "deny"
+        },
+        "read": "allow",
+        "grep": "deny",
+        "glob": "deny",
+        "external_directory": "allow",
+        "secguard_validate": "allow",
+        "secguard_def": "allow",
+        "secguard_verify": "allow"
+      }
     }
   },
   "permission": {

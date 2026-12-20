@@ -793,6 +793,7 @@ sg_verify_platform() {
         [ -f "$oc_dir/index.ts" ] && sg_check ok "index.ts" || sg_check fail "index.ts"
         [ -f "$oc_dir/commands/secguard.md" ] && sg_check ok "commands/secguard.md" || sg_check fail "commands/secguard.md"
         [ -f "$oc_dir/agents/security-auditor.md" ] && sg_check ok "agents/security-auditor.md" || sg_check fail "agents/security-auditor.md"
+        [ -f "$oc_dir/agents/security-validator.md" ] && sg_check ok "agents/security-validator.md" || sg_check fail "agents/security-validator.md"
         sg_check_skills "$oc_dir/skills"
         sg_check_binary "OpenCode plugin binary" "$oc_dir/bin/secguard-${host_os}-${host_arch}${bin_ext}"
         if python3 -c "
@@ -822,6 +823,7 @@ raise SystemExit(0 if plugin_ref in specs else 1)
         [ -f "$nga_dir/opencode.json" ] && sg_check ok "opencode.json" || sg_check fail "opencode.json"
         [ -f "$nga_dir/commands/secguard.md" ] && sg_check ok "commands/secguard.md" || sg_check fail "commands/secguard.md"
         [ -f "$nga_dir/agents/security-auditor.md" ] && sg_check ok "agents/security-auditor.md" || sg_check fail "agents/security-auditor.md"
+        [ -f "$nga_dir/agents/security-validator.md" ] && sg_check ok "agents/security-validator.md" || sg_check fail "agents/security-validator.md"
         sg_check_skills "$nga_dir/skills"
         sg_check_binary "OpenCode-NGA plugin binary" "$nga_dir/bin/secguard-${host_os}-${host_arch}${bin_ext}"
     fi
@@ -834,6 +836,7 @@ raise SystemExit(0 if plugin_ref in specs else 1)
         [ -f "$cc_dir/.claude-plugin/plugin.json" ] && sg_check ok ".claude-plugin/plugin.json" || sg_check fail ".claude-plugin/plugin.json"
         [ -f "$cc_dir/commands/secguard.md" ] && sg_check ok "commands/secguard.md" || sg_check fail "commands/secguard.md"
         [ -f "$cc_dir/agents/security-auditor.md" ] && sg_check ok "agents/security-auditor.md" || sg_check fail "agents/security-auditor.md"
+        [ -f "$cc_dir/agents/security-validator.md" ] && sg_check ok "agents/security-validator.md" || sg_check fail "agents/security-validator.md"
         [ -f "$cc_dir/hooks/hooks.json" ] && sg_check ok "hooks/hooks.json" || sg_check fail "hooks/hooks.json"
         sg_check_skills "$cc_dir/skills"
         if sg_check_permissions_merged "$cc_prefix/settings.json" 2>/dev/null; then
@@ -881,6 +884,7 @@ sys.exit(1)
         [ -f "$cac_cache_dir/.cac-plugin/plugin.json" ] && sg_check ok ".cac-plugin/plugin.json" || sg_check fail ".cac-plugin/plugin.json"
         [ -f "$cac_cache_dir/commands/secguard.md" ] && sg_check ok "commands/secguard.md" || sg_check fail "commands/secguard.md"
         [ -f "$cac_cache_dir/agents/security-auditor.md" ] && sg_check ok "agents/security-auditor.md" || sg_check fail "agents/security-auditor.md"
+        [ -f "$cac_cache_dir/agents/security-validator.md" ] && sg_check ok "agents/security-validator.md" || sg_check fail "agents/security-validator.md"
         [ -f "$cac_cache_dir/hooks/hooks.json" ] && sg_check ok "hooks/hooks.json" || sg_check fail "hooks/hooks.json"
         sg_check_skills "$cac_cache_dir/skills"
         sg_check_binary "ClaudeCAC plugin binary" "$cac_cache_dir/bin/secguard${bin_ext}"

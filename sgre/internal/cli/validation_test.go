@@ -17,18 +17,18 @@ import (
 // confirmed set is unchanged; in strict/balanced mode only validation-confirmed
 // findings pass and the rest are tallied rejected or deferred.
 func TestGateFindingsForExport(t *testing.T) {
-	aiConfirmed := &db.Finding{Status: "confirmed", ValidationStatus: ""}
-	aiValidated := &db.Finding{Status: "confirmed", ValidationStatus: "confirmed"}
-	aiRejected := &db.Finding{Status: "confirmed", ValidationStatus: "rejected"}
-	aiUncertain := &db.Finding{Status: "confirmed", ValidationStatus: "uncertain"}
-	machineValidated := &db.Finding{Status: db.StatusAutoConfirmed, ValidationStatus: "confirmed"}
-	machineUnvalidated := &db.Finding{Status: db.StatusAutoConfirmed, ValidationStatus: ""}
-	dismissed := &db.Finding{Status: "dismissed", ValidationStatus: ""}
+	aiConfirmed := &db.Finding{Status: "confirmed", Severity: "high", ValidationStatus: ""}
+	aiValidated := &db.Finding{Status: "confirmed", Severity: "high", ValidationStatus: "confirmed"}
+	aiRejected := &db.Finding{Status: "confirmed", Severity: "medium", ValidationStatus: "rejected"}
+	aiUncertain := &db.Finding{Status: "confirmed", Severity: "low", ValidationStatus: "uncertain"}
+	machineValidated := &db.Finding{Status: db.StatusAutoConfirmed, Severity: "critical", ValidationStatus: "confirmed"}
+	machineUnvalidated := &db.Finding{Status: db.StatusAutoConfirmed, Severity: "critical", ValidationStatus: ""}
+	dismissed := &db.Finding{Status: "dismissed", Severity: "high", ValidationStatus: ""}
 
 	all := []*db.Finding{aiConfirmed, aiValidated, aiRejected, aiUncertain, machineValidated, machineUnvalidated, dismissed}
 
 	// Legacy: unchanged (7 findings pass through).
-	if got, vc := gateFindingsForExport(all, "legacy"); len(got) != 7 || vc != (validationCounts{}) {
+	if got, vc := gateFindingsForExport(all, "legacy"); len(got) != 7 || vc.ValidatedConfirmed != 0 || vc.ValidatedRejected != 0 || vc.Deferred != 0 {
 		t.Fatalf("legacy gate = %d findings, %+v; want 7 unchanged, zero counts", len(got), vc)
 	}
 
@@ -39,6 +39,11 @@ func TestGateFindingsForExport(t *testing.T) {
 	}
 	if vc.ValidatedConfirmed != 2 || vc.ValidatedRejected != 1 || vc.Deferred != 3 {
 		t.Fatalf("strict gate counts = %+v; want confirmed=2 rejected=1 deferred=3", vc)
+	}
+	if vc.ValidatedBySeverity["critical"] != 1 || vc.ValidatedBySeverity["high"] != 1 ||
+		vc.RejectedBySeverity["medium"] != 1 ||
+		vc.DeferredBySeverity["critical"] != 1 || vc.DeferredBySeverity["high"] != 1 || vc.DeferredBySeverity["low"] != 1 {
+		t.Fatalf("strict gate severity maps = validated=%v rejected=%v deferred=%v", vc.ValidatedBySeverity, vc.RejectedBySeverity, vc.DeferredBySeverity)
 	}
 	for _, f := range got {
 		if f.ValidationStatus != db.ValidationConfirmed {
@@ -314,6 +319,107 @@ func TestReportCmd_ListValidationSeverityOrder(t *testing.T) {
 		if want[row.ID] != row.Severity {
 			t.Fatalf("row id %d severity %q does not match inserted severity %q", row.ID, row.Severity, want[row.ID])
 		}
+	}
+}
+
+// Parallel validators page through the all-confirmed list by offset. That list
+// must not shrink as validation verdicts are written, or two validators would
+// see different rows at the same offset and the parent's disjoint slices would
+// overlap/skip. --include-validated is that stable view; the default view keeps
+// the historical "awaiting validation" selection.
+func TestReportCmd_ListValidationStablePaging(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "test.db")
+	const scanID = "sc_2026-01-01_000000_cccccc"
+
+	d, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := db.NewStore(d)
+	if _, err = s.InsertScanStat(ctx, &db.ScanStat{ScanID: scanID, VulnType: "null-deref", SeedCount: 5, FinalCount: 5}); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{}
+	for i, sev := range []string{"low", "high", "critical", "medium", "high"} {
+		id, err := s.InsertFinding(ctx, &db.Finding{
+			RuleID: "CWE-476", VulnType: "null-deref", Severity: sev, Status: "confirmed",
+			FilePath: "p.c", LineNumber: i + 1, ScanID: scanID, Variable: "p",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[sev] = id
+	}
+	// Validate the low row: the default view now has 4 rows, the stable view 5.
+	if err := s.UpdateFindingValidation(ctx, ids["low"], db.ValidationConfirmed, "validator confirmed"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	type listOut struct {
+		Count    int                      `json:"count"`
+		Total    int                      `json:"total"`
+		Offset   int                      `json:"offset"`
+		Limit    int                      `json:"limit"`
+		Findings []map[string]interface{} `json:"findings"`
+	}
+	read := func(extra ...string) listOut {
+		args := append([]string{"--db", dbPath, "--list-validation", "--scan-id", scanID}, extra...)
+		stdout, _, exitCode := captureOutput(func() int { return runReportCmd(ctx, args) })
+		if exitCode != 0 {
+			t.Fatalf("list-validation failed: %s", stdout)
+		}
+		var out listOut
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("list-validation response is not JSON: %s", stdout)
+		}
+		return out
+	}
+	rowIDs := func(out listOut) []int64 {
+		got := make([]int64, 0, len(out.Findings))
+		for _, row := range out.Findings {
+			got = append(got, int64(row["id"].(float64)))
+		}
+		return got
+	}
+
+	awaiting := read()
+	if awaiting.Total != 4 || awaiting.Count != 4 {
+		t.Fatalf("awaiting total/count = %d/%d, want 4/4", awaiting.Total, awaiting.Count)
+	}
+	for _, id := range rowIDs(awaiting) {
+		if id == ids["low"] {
+			t.Fatalf("default list unexpectedly includes the validated low row")
+		}
+	}
+
+	first := read("--include-validated", "--offset", "1", "--limit", "2")
+	if first.Total != 5 || first.Count != 2 || first.Offset != 1 || first.Limit != 2 {
+		t.Fatalf("stable page total/count/offset/limit = %d/%d/%d/%d, want 5/2/1/2", first.Total, first.Count, first.Offset, first.Limit)
+	}
+	// severity order is critical, high, high, medium, low; offset 1 is the two highs.
+	before := rowIDs(first)
+	if len(before) != 2 || first.Findings[0]["severity"] != "high" || first.Findings[1]["severity"] != "high" {
+		t.Fatalf("offset 1 page = %v, want the two high findings", before)
+	}
+
+	// A concurrent validator validates one of the rows on this page; the same
+	// offset page must still contain the same ids.
+	d2, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2 := db.NewStore(d2)
+	if err := s2.UpdateFindingValidation(ctx, before[0], db.ValidationConfirmed, "parallel validator"); err != nil {
+		s2.Close()
+		t.Fatal(err)
+	}
+	s2.Close()
+	after := rowIDs(read("--include-validated", "--offset", "1", "--limit", "2"))
+	if len(after) != 2 || after[0] != before[0] || after[1] != before[1] {
+		t.Fatalf("stable offset page shifted after a validation write: before=%v after=%v", before, after)
 	}
 }
 

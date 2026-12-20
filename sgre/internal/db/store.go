@@ -165,10 +165,13 @@ type FindingStore interface {
 	// (confirmed/rejected/uncertain/needs_evidence/review_error). It mutates only
 	// validation_status/validation_reasoning.
 	UpdateFindingValidation(ctx context.Context, id int64, validationStatus, validationReasoning string) error
-	// ListConfirmedForValidation returns every confirmed finding (machine or AI)
-	// with no independent validation verdict yet. This is the independent
-	// validation selection set.
-	ListConfirmedForValidation(ctx context.Context, scanID string, limit int) ([]*Finding, error)
+	// ListConfirmedForValidation returns a stable severity-ordered confirmed
+	// finding page. includeValidated=false keeps the historical "awaiting an
+	// independent validation verdict" selection; includeValidated=true returns
+	// all confirmed rows so parallel validators can page by offset without the
+	// selection shifting under them. The second return value is the total size
+	// of the selected set (before limit/offset).
+	ListConfirmedForValidation(ctx context.Context, scanID string, limit, offset int, includeValidated bool) ([]*Finding, int, error)
 	// ListFingerprintsExcludingScanID returns the set of distinct non-empty
 	// finding fingerprints across every scan except excludeScanID. It is the
 	// incremental-review baseline: a candidate whose fingerprint is already

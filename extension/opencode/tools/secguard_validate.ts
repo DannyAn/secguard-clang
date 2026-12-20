@@ -25,7 +25,7 @@ async function withKill(proc: { text(): Promise<string>, kill(): void }, ms: num
 
 export default tool({
   description:
-    "Independent finding validation (Step 5.5 'AI 研判兜底' of command-instructions.md): validations=[...] maps to `report --validate-json` in ONE idempotent batch. validation_status 'confirmed' gates the finding into the final confirmed export under --output-mode strict/balanced; 'rejected' marks it a proven false positive; 'uncertain'/'needs_evidence'/'review_error' defer it (never treated as confirmed). With no validations, the tool lists confirmed findings (machine auto-confirmed AND AI triage-confirmed) awaiting validation via `report --list-validation` — every row carries severity + location identity + raw enclosing-function source (no first-round summary/reasoning, no hint/facts), so the validator cannot re-walk the triage's evidence and must derive its own hypothesis from the source. On OpenCode/OpenCode-NGA use THIS tool for both listing and writing Step 5.5 verdicts; do NOT shell out to `secguard report --validate-json` (PATH may point at a stale binary). Rows are severity-ordered (critical→high→medium→low): validate all critical/high findings first, then fill up to the ~40 budget with medium/low; do not list or validate the entire remaining set unless the user explicitly requests full validation.",
+    "Independent finding validation (Step 5.5 'AI 研判兜底' of command-instructions.md): validations=[...] maps to `report --validate-json` in ONE idempotent batch. validation_status 'confirmed' gates the finding into the final confirmed export under --output-mode strict/balanced; 'rejected' marks it a proven false positive; 'uncertain'/'needs_evidence'/'review_error' defer it (never treated as confirmed). With no validations, the tool lists confirmed findings (machine auto-confirmed AND AI triage-confirmed) via `report --list-validation` — every row carries severity + location identity + raw enclosing-function source (no first-round summary/reasoning, no hint/facts), so the validator cannot re-walk the triage's evidence and must derive its own hypothesis from the source. Default selection is awaiting-validation rows; pass include_validated=true with offset+limit for the stable all-confirmed paging set used by parallel validators. The response includes total/offset/limit/count. On OpenCode/OpenCode-NGA use THIS tool for both listing and writing Step 5.5 verdicts; do NOT shell out to `secguard report --validate-json` (PATH may point at a stale binary). Rows are severity-ordered (critical→high→medium→low).",
   args: {
     scan_id: tool.schema
       .string()
@@ -34,7 +34,15 @@ export default tool({
     limit: tool.schema
       .number()
       .optional()
-      .describe("Paging cap for the list operation. Request the critical/high count (plus the medium/low budget fill), not the entire remaining set."),
+      .describe("Page size for the list operation (0 = no cap). Validators receive one offset/limit slice."),
+    offset: tool.schema
+      .number()
+      .optional()
+      .describe("Zero-based offset into the stable severity-ordered list. Use with limit for parallel validator slices."),
+    include_validated: tool.schema
+      .boolean()
+      .optional()
+      .describe("List all confirmed findings, including rows already validated. Required for stable parallel offset paging while validators write."),
     db_path: tool.schema
       .string()
       .optional()
@@ -117,6 +125,8 @@ export default tool({
     const listCmd = [secguardBin, "report", "--db", dbPath, "--list-validation"]
     if (args.scan_id) listCmd.push("--scan-id", args.scan_id)
     if (args.limit && args.limit > 0) listCmd.push("--limit", String(args.limit))
+    if (args.offset && args.offset > 0) listCmd.push("--offset", String(args.offset))
+    if (args.include_validated) listCmd.push("--include-validated")
     try {
       const out = (
         await withKill(

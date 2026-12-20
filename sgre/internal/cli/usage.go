@@ -193,15 +193,17 @@ Flags:
                            (each entry carries reasoning, the one-line snippet, and a
                            gutter-numbered ±20-line context window around the finding)
   --type <kebab,...>       With --list-auto-confirmed: scope the list to these vuln types
-  --limit <n>              With --list-auto-confirmed: cap the batch size (0 = no cap)
+  --limit <n>              With --list-auto-confirmed or --list-validation: cap the page size (0 = no cap)
+  --offset <n>             With --list-validation: skip n rows in the stable severity-ordered page
   --review                 Review a single finding by id
   --id <n>                 Finding id to review
   --review-status <s>      Review verdict: confirmed | dismissed
   --review-reasoning <r>   One-line review justification
   --review-json <file>     Re-review auto-confirmed findings from a JSON array (see below)
   --list-validation        List confirmed findings (machine + AI) with no independent validation verdict yet
-                           (AI rows are emitted blind — no first-round conclusion; machine rows carry their premise)
+                           (blind rows; use --include-validated for the stable all-confirmed paging set)
   --validate-json <file>   Write independent validation verdicts from a JSON array (see below)
+  --include-validated      With --list-validation: include rows already validated (stable parallel paging set)
   --output-mode <m>        With --audit: gate the confirmed export by validation (strict | balanced | legacy; default legacy)
   --complete-type <type>   Mark AI stage done for a vulnerability type (sets ai_stage_status=done)
   --db <path>              Path to sgre.db

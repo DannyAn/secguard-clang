@@ -346,36 +346,56 @@ func (s *store) UpdateFindingValidation(ctx context.Context, id int64, validatio
 	return nil
 }
 
-// ListConfirmedForValidation returns every finding whose post-review verdict is
-// "confirmed" (machine auto-confirmed OR AI triage-confirmed, surviving the
-// Step 5.5 machine re-review) but which has no independent validation verdict
-// yet. This is the independent-validation selection set: it covers BOTH machine
-// and AI confirmed rows, unlike ListAutoConfirmedForReview which is bounded to
-// the machine auto-confirmed subset.
-func (s *store) ListConfirmedForValidation(ctx context.Context, scanID string, limit int) ([]*Finding, error) {
-	var sb strings.Builder
-	sb.WriteString(`SELECT id, rule_id, vuln_type, severity, confidence, evidence, status, file_path, line_number, function_name, variable, properties, summary, reasoning, fix_strategy, exception_check, review_status, review_reasoning, validation_status, validation_reasoning, scan_id, fingerprint, created_at FROM findings WHERE (validation_status IS NULL OR validation_status = '')`)
+// ListConfirmedForValidation returns a stable severity-ordered page of findings
+// whose post-review verdict is "confirmed" (machine auto-confirmed OR AI
+// triage-confirmed, surviving the Step 5.5 machine re-review). includeValidated
+// false preserves the independent-validation selection set (no validation
+// verdict yet); true returns the full confirmed set so parallel validators can
+// claim disjoint offset pages while writes are in flight. The second return is
+// the selected-set total before limit/offset.
+func (s *store) ListConfirmedForValidation(ctx context.Context, scanID string, limit, offset int, includeValidated bool) ([]*Finding, int, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	var where strings.Builder
+	where.WriteString(` WHERE 1 = 1`)
 	var args []interface{}
+	if !includeValidated {
+		where.WriteString(` AND (validation_status IS NULL OR validation_status = '')`)
+	}
 	// The SQL mirror of FinalStatus()=="confirmed": the review verdict wins
 	// when it is a confirmation; otherwise the first-pass status decides and
 	// only auto-confirmed / confirmed count as "confirmed".
-	sb.WriteString(` AND (`)
-	sb.WriteString(` review_status IN ('confirmed', 'ai_confirmed')`)
-	sb.WriteString(` OR ((review_status IS NULL OR review_status = '' OR review_status = 'needs_more_evidence') AND status IN ('auto-confirmed', 'confirmed'))`)
-	sb.WriteString(`)`)
+	where.WriteString(` AND (`)
+	where.WriteString(` review_status IN ('confirmed', 'ai_confirmed')`)
+	where.WriteString(` OR ((review_status IS NULL OR review_status = '' OR review_status = 'needs_more_evidence') AND status IN ('auto-confirmed', 'confirmed'))`)
+	where.WriteString(`)`)
 	if scanID != "" {
-		sb.WriteString(` AND scan_id = ?`)
+		where.WriteString(` AND scan_id = ?`)
 		args = append(args, scanID)
 	}
-	sb.WriteString(` ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 WHEN 'info' THEN 4 ELSE 5 END, id`)
-	if limit > 0 {
-		sb.WriteString(` LIMIT ?`)
-		args = append(args, limit)
+
+	var total int
+	if err := s.exec.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings`+where.String(), args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("db: count confirmed for validation: %w", err)
 	}
-	rows, err := s.exec.QueryContext(ctx, sb.String(), args...)
+
+	query := `SELECT id, rule_id, vuln_type, severity, confidence, evidence, status, file_path, line_number, function_name, variable, properties, summary, reasoning, fix_strategy, exception_check, review_status, review_reasoning, validation_status, validation_reasoning, scan_id, fingerprint, created_at FROM findings` + where.String() + ` ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 WHEN 'info' THEN 4 ELSE 5 END, id`
+	if limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	} else if offset > 0 {
+		query += ` LIMIT -1 OFFSET ?`
+		args = append(args, offset)
+	}
+	rows, err := s.exec.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("db: list confirmed for validation: %w", err)
+		return nil, 0, fmt.Errorf("db: list confirmed for validation: %w", err)
 	}
 	defer rows.Close()
-	return scanFindings(rows)
+	findings, err := scanFindings(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return findings, total, nil
 }

@@ -415,16 +415,22 @@ func runReportAudit(ctx context.Context, store db.Store, dbPath string, remainin
 // validationCounts tallies how the independent validation stage shaped the
 // confirmed set under --output-mode strict/balanced.
 type validationCounts struct {
-	ValidatedConfirmed int
-	ValidatedRejected  int
-	Deferred           int
+	ValidatedConfirmed  int
+	ValidatedRejected   int
+	Deferred            int
+	ValidatedBySeverity map[string]int
+	RejectedBySeverity  map[string]int
+	DeferredBySeverity  map[string]int
 }
 
 func (v validationCounts) envelope() map[string]interface{} {
 	return map[string]interface{}{
-		"validated_confirmed": v.ValidatedConfirmed,
-		"validation_rejected": v.ValidatedRejected,
-		"deferred":            v.Deferred,
+		"validated_confirmed":             v.ValidatedConfirmed,
+		"validation_rejected":             v.ValidatedRejected,
+		"deferred":                        v.Deferred,
+		"validated_confirmed_by_severity": v.ValidatedBySeverity,
+		"rejected_by_severity":            v.RejectedBySeverity,
+		"deferred_by_severity":            v.DeferredBySeverity,
 	}
 }
 
@@ -440,19 +446,30 @@ func gateFindingsForExport(findings []*db.Finding, mode string) ([]*db.Finding, 
 		return findings, validationCounts{}
 	}
 	var export []*db.Finding
-	var vc validationCounts
+	vc := validationCounts{
+		ValidatedBySeverity: map[string]int{},
+		RejectedBySeverity:  map[string]int{},
+		DeferredBySeverity:  map[string]int{},
+	}
 	for _, f := range findings {
 		if f.FinalStatus() != "confirmed" {
 			continue
+		}
+		severity := f.Severity
+		if severity == "" {
+			severity = "unknown"
 		}
 		switch f.ValidationStatus {
 		case db.ValidationConfirmed:
 			export = append(export, f)
 			vc.ValidatedConfirmed++
+			vc.ValidatedBySeverity[severity]++
 		case db.ValidationRejected:
 			vc.ValidatedRejected++
+			vc.RejectedBySeverity[severity]++
 		default: // "", uncertain, needs_evidence, review_error
 			vc.Deferred++
+			vc.DeferredBySeverity[severity]++
 		}
 	}
 	return export, vc

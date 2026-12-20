@@ -429,8 +429,8 @@ func (s *mockStore) ListAutoConfirmedForReview(ctx context.Context, scanID strin
 func (s *mockStore) UpdateFindingValidation(ctx context.Context, id int64, validationStatus, validationReasoning string) error {
 	return nil
 }
-func (s *mockStore) ListConfirmedForValidation(ctx context.Context, scanID string, limit int) ([]*db.Finding, error) {
-	return nil, nil
+func (s *mockStore) ListConfirmedForValidation(ctx context.Context, scanID string, limit, offset int, includeValidated bool) ([]*db.Finding, int, error) {
+	return nil, 0, nil
 }
 func (s *mockStore) ListFingerprintsExcludingScanID(ctx context.Context, excludeScanID string) (map[string]bool, error) {
 	set := make(map[string]bool)

@@ -93,11 +93,18 @@ def check_turn_budget():
             md_field(read("claude-cac/.cac/agents/security-auditor.md"), "maxTurns"),
         "opencode steps (agents/security-auditor.md)":
             md_field(read("opencode/agents/security-auditor.md"), "steps"),
+        "claude-code maxTurns (.claude/agents/security-validator.md)":
+            md_field(read("claude-code/.claude/agents/security-validator.md"), "maxTurns"),
+        "claude-cac maxTurns (.cac/agents/security-validator.md)":
+            md_field(read("claude-cac/.cac/agents/security-validator.md"), "maxTurns"),
+        "opencode steps (agents/security-validator.md)":
+            md_field(read("opencode/agents/security-validator.md"), "steps"),
     }
 
     try:
         nga = json.loads(read("opencode-nga/opencode.json"))
         decls["opencode-nga steps (opencode.json)"] = str(nga["agent"]["security-auditor"]["steps"])
+        decls["opencode-nga validator steps (opencode.json)"] = str(nga["agent"]["security-validator"]["steps"])
     except (KeyError, json.JSONDecodeError) as e:
         fail(f"opencode-nga/opencode.json: {e}")
 
@@ -149,6 +156,16 @@ SUBAGENT_PERSIST_TOOLS = {"secguard_report", "secguard_db", "secguard_schema"}
 # The definition lookup is not a persistence tool, but both OpenCode hosts must
 # expose it to the subagent: without it the fallback is a whole-repo grep.
 SUBAGENT_LOOKUP_TOOLS = {"secguard_def"}
+# The validator is a BLIND second pass: it may list/write validation and look up
+# definitions/machine claims, but must not be able to read the first-pass DB,
+# reports, or run audit/finalize. This is a least-privilege + independence guard.
+VALIDATOR_REQUIRED_TOOLS = {"secguard_validate", "secguard_def", "secguard_verify"}
+VALIDATOR_FORBIDDEN_TOOLS = {
+    "secguard_report", "secguard_review", "secguard_scan", "secguard_index",
+    "secguard_plan", "secguard_status", "secguard_db", "secguard_schema",
+    "secguard_types", "secguard_metrics", "secguard_finalize",
+}
+SHELL_VALIDATOR_TOOLS_REQUIRED = {"Bash(secguard *)", "Read", "Write"}
 
 
 def _secguard_tool_names():
@@ -220,7 +237,40 @@ def check_agent_permissions():
         if missing:
             fail(f"{name} agents/security-auditor.md: tools missing {sorted(missing)}")
 
-    print("  subagent persistence: secguard_report MCP (opencode + opencode-nga), Bash(secguard *) + Write (claude-code + claude-cac)")
+    # The independent validator is structurally blind: least-privilege tools,
+    # no first-pass read/audit/finalize capability. Check both OpenCode hosts.
+    oc_validator = read("opencode/agents/security-validator.md")
+    oc_v_granted = {m.group(1) for m in re.finditer(r"^\s*(secguard_\w+):\s*allow", oc_validator, re.M)}
+    if VALIDATOR_REQUIRED_TOOLS - oc_v_granted:
+        fail(f"opencode agents/security-validator.md: missing {sorted(VALIDATOR_REQUIRED_TOOLS - oc_v_granted)}")
+    if VALIDATOR_FORBIDDEN_TOOLS & oc_v_granted:
+        fail(f"opencode agents/security-validator.md: must not grant {sorted(VALIDATOR_FORBIDDEN_TOOLS & oc_v_granted)}")
+
+    try:
+        nga = json.loads(read("opencode-nga/opencode.json"))
+        nga_v_perm = nga.get("agent", {}).get("security-validator", {}).get("permission", {})
+    except json.JSONDecodeError as e:
+        fail(f"opencode-nga/opencode.json: {e}")
+    nga_v_granted = {k for k, v in nga_v_perm.items() if k.startswith("secguard_") and v == "allow"}
+    if VALIDATOR_REQUIRED_TOOLS - nga_v_granted:
+        fail(f"opencode-nga agent.security-validator.permission: missing {sorted(VALIDATOR_REQUIRED_TOOLS - nga_v_granted)}")
+    if VALIDATOR_FORBIDDEN_TOOLS & nga_v_granted:
+        fail(f"opencode-nga agent.security-validator.permission: must not grant {sorted(VALIDATOR_FORBIDDEN_TOOLS & nga_v_granted)}")
+
+    for name, rel in [
+        ("claude-code", "claude-code/.claude/agents/security-validator.md"),
+        ("claude-cac", "claude-cac/.cac/agents/security-validator.md"),
+    ]:
+        text = read(rel)
+        tm = re.search(r"^tools:\s*(.+)$", text, re.M)
+        if not tm:
+            fail(f"{name} agents/security-validator.md: missing tools: field")
+        tools = {t.strip() for t in tm.group(1).split(",") if t.strip()}
+        missing = SHELL_VALIDATOR_TOOLS_REQUIRED - tools
+        if missing:
+            fail(f"{name} agents/security-validator.md: tools missing {sorted(missing)}")
+
+    print("  subagent persistence: security-auditor report/def MCP + security-validator validate/def/verify MCP (opencode + opencode-nga); Bash+Write shell agents")
 
 
 def check_skills():
@@ -355,6 +405,28 @@ def check_plugin_packaging():
     if "throw new Error" not in shared:
         fail("opencode/findSecguard.ts: missing the explicit bundled-binary error path")
 
+    for rel in (
+        "opencode/agents/security-validator.md",
+        "claude-code/.claude/agents/security-validator.md",
+        "claude-cac/.cac/agents/security-validator.md",
+    ):
+        if not os.path.isfile(os.path.join(EXT, rel)):
+            fail(f"{rel} missing — Step 5.5 needs the dedicated blind validator agent")
+    idx_text = read("opencode/index.ts")
+    if "function loadAgents" not in idx_text or "Object.assign(cfg.agent, loadAgents())" not in idx_text:
+        fail("opencode/index.ts: must load every agents/*.md (security-validator included), not only security-auditor")
+    with open(os.path.join(RELEASE, "build-packages.sh"), encoding="utf-8") as f:
+        bp = f.read()
+    for source, minimum in (
+        ("$EXTENSION_DIR/opencode/agents/security-validator.md", 2),
+        ("$EXTENSION_DIR/claude-code/.claude/agents/security-validator.md", 1),
+        ("$EXTENSION_DIR/claude-cac/.cac/agents/security-validator.md", 1),
+    ):
+        if bp.count(source) < minimum:
+            fail(f"release/build-packages.sh: master package does not expand {source} in all required platform dirs")
+    if 'agents/security-validator.md' not in bp:
+        fail("release/build-packages.sh: validate_plugin_dir does not require agents/security-validator.md")
+
     for fn in os.listdir(os.path.join(EXT, "opencode", "tools")):
         if not fn.endswith(".ts"):
             continue
@@ -386,7 +458,7 @@ def check_plugin_packaging():
                 "plugin, and no commands/tools/agent appear"
             )
 
-    print("  plugin packaging: uniform namespace + shim templates + bundled-bin resolution")
+    print("  plugin packaging: uniform namespace + shim templates + bundled-bin resolution + validator agent")
 
 
 def check_no_global_secguard_install():
@@ -426,6 +498,44 @@ def check_no_global_secguard_install():
             if pattern in text:
                 fail(f"{rel}: CI must run its downloaded binary by path, not install it to {pattern}")
     print("  binary deployment: plugin-only, no ~/.local/bin or /usr/local/bin installs")
+
+
+def check_validation_policy():
+    """Guard the accuracy/performance default: full-coverage validation, never a
+    user-chosen 40-finding budget. Performance is solved by parallel validator
+    slices, not by dropping rows."""
+    ci = read("shared/command-instructions.md")
+    body = read("shared/agent-body.md")
+    tool = read("opencode/tools/secguard_validate.ts")
+    validator = read("shared/validator-body.md")
+
+    for forbidden in (
+        "only when the user explicitly requests full validation",
+        "bounded high-risk-first policy",
+        "about 40 total",
+        "~40 budget",
+        "bounded **Step 5.5**",
+    ):
+        if forbidden in ci or forbidden in body or forbidden in tool:
+            fail(f"validation policy regressed: found forbidden user-budget text {forbidden!r}")
+
+    for required in (
+        "default: full coverage",
+        "security-validator",
+        "VALIDATION_BATCH_SIZE",
+        "VALIDATION_MAX_WAVES",
+        "include-validated",
+    ):
+        if required not in ci:
+            fail(f"command-instructions.md: full-coverage parallel validation missing {required!r}")
+    if "default FULL coverage" not in body:
+        fail("agent-body.md: must keep the default full-coverage Step 5.5 statement")
+    if "include_validated" not in tool or "offset" not in tool:
+        fail("secguard_validate.ts: one-shot validator slicing missing offset/include_validated")
+    for required in ("include_validated", "offset", "repo_greps: 0", "secguard_validate"):
+        if required not in validator:
+            fail(f"shared/validator-body.md: blind validator contract missing {required!r}")
+    print("  validation policy: full coverage by default, parallel slices, no user-selected 40-row budget")
 
 
 def check_tool_arg_passing():
@@ -583,6 +693,7 @@ def main():
     check_dsh_preset()
     check_plugin_packaging()
     check_no_global_secguard_install()
+    check_validation_policy()
     check_hint_tokens()
     check_ci_templates()
     check_writeback_contract()

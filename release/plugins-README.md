@@ -44,6 +44,17 @@ amd64/arm64）。定制版（claude-cac / opencode-nga）另带 `codeagent-exten
 `secguard` 永远不会被安装到 `~/.local/bin` 或 `/usr/local/bin`。需要独立 CLI 时，直接运行
 发行包根目录或仓库 `bin/` 里的二进制。
 
+## 独立验证（Step 5.5）
+
+- 默认**全量独立验证**，不提供固定 40 条预算，也不把“是否全量”交给用户选择。
+- **OpenCode / OpenCode-NGA**：使用独立的 `security-validator` 子代理；按稳定的 all-confirmed
+  列表 `offset/limit` 切片（默认 20 条/片）并行验证。高危行永远全部覆盖；只有总确认数超过
+  `host_max × 4 × 20` 的容量时，才自动 defer 中低危并在报告里列出数量与严重度。
+- **Claude Code / CAC**：同一 `security-validator` 子代理，通过 CLI 写入 `--validate-json`。
+- **DSH**：preset 内做全量独立验证（本轮尚未并行化 DSH 的 validator 子代理）。
+- 最终 `--output-mode strict` 只导出 validation-confirmed；rejected/deferred 在
+  `validation` 计数与最终报告观察项中显式呈现。
+
 ## 校验
 
 - 聚合包内 `manifest.json` 记录每个逐平台 zip 的 sha256。
